@@ -1,1 +1,352 @@
-//! Placeholder: implemented in a later milestone (see docs/architecture.md).
+//! Low-latency H.264 through FFmpeg's libraries: `h264_vaapi` on the GPU,
+//! `libx264` (`ultrafast`, `zerolatency`) when VA-API is missing.
+//!
+//! No B-frames, one second between keyframes, a one-frame rate-control
+//! buffer and a single frame in flight, so every captured frame comes out
+//! as one packet before the next one goes in. Output is Annex B with the
+//! parameter sets repeated on every keyframe, which a browser's
+//! `VideoDecoder` reads without an `avcC` description.
+
+use std::ffi::{CStr, CString};
+use std::ptr;
+
+use anyhow::{Context as _, bail};
+use ffmpeg_sys_next as ff;
+use yuxta_core::{EncoderBackend, Frame, Packet, PixelFormat};
+
+/// Which encoder runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Vaapi,
+    X264,
+}
+
+/// What the encoder is asked for.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    /// VA-API render node.
+    pub device: String,
+}
+
+/// Default VA-API render node.
+pub const DEFAULT_DEVICE: &str = "/dev/dri/renderD128";
+/// Microseconds per second: packet timestamps are in microseconds.
+const US: i32 = 1_000_000;
+
+fn check(code: i32, what: &str) -> anyhow::Result<i32> {
+    if code >= 0 {
+        return Ok(code);
+    }
+    let mut buf = [0 as std::ffi::c_char; 128];
+    // SAFETY: av_strerror writes a NUL-terminated string into the buffer it is given.
+    unsafe { ff::av_strerror(code, buf.as_mut_ptr(), buf.len()) };
+    // SAFETY: the buffer is NUL-terminated (zeroed, and av_strerror terminates it).
+    let msg = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy();
+    bail!("{what}: {msg}")
+}
+
+fn set(dict: &mut *mut ff::AVDictionary, key: &str, value: &str) -> anyhow::Result<()> {
+    let (k, v) = (CString::new(key)?, CString::new(value)?);
+    // SAFETY: av_dict_set copies both strings.
+    check(unsafe { ff::av_dict_set(dict, k.as_ptr(), v.as_ptr(), 0) }, "setting an encoder option")?;
+    Ok(())
+}
+
+fn source_format(format: PixelFormat) -> ff::AVPixelFormat {
+    match format {
+        PixelFormat::Xrgb8888 => ff::AVPixelFormat::AV_PIX_FMT_BGR0,
+        PixelFormat::Argb8888 => ff::AVPixelFormat::AV_PIX_FMT_BGRA,
+        PixelFormat::Xbgr8888 => ff::AVPixelFormat::AV_PIX_FMT_RGB0,
+        PixelFormat::Abgr8888 => ff::AVPixelFormat::AV_PIX_FMT_RGBA,
+    }
+}
+
+/// An open H.264 encoder.
+pub struct H264 {
+    kind: Kind,
+    ctx: *mut ff::AVCodecContext,
+    device: *mut ff::AVBufferRef,
+    hw_frames: *mut ff::AVBufferRef,
+    /// The converted picture (NV12 for VA-API, YUV 4:2:0 for x264).
+    picture: *mut ff::AVFrame,
+    packet: *mut ff::AVPacket,
+    sws: *mut ff::SwsContext,
+    sws_from: Option<ff::AVPixelFormat>,
+    keyframe_next: bool,
+}
+
+// SAFETY: the encoder owns every FFmpeg object it points to and is only used from one thread at a time.
+unsafe impl Send for H264 {}
+
+impl H264 {
+    /// VA-API when it opens, else x264.
+    pub fn open_best(settings: &Settings) -> anyhow::Result<Self> {
+        match Self::open(Kind::Vaapi, settings) {
+            Ok(e) => Ok(e),
+            Err(vaapi) => Self::open(Kind::X264, settings).with_context(|| format!("VA-API failed ({vaapi:#}), and so did the x264 fallback")),
+        }
+    }
+
+    pub fn open(kind: Kind, s: &Settings) -> anyhow::Result<Self> {
+        let mut e = Self {
+            kind,
+            ctx: ptr::null_mut(),
+            device: ptr::null_mut(),
+            hw_frames: ptr::null_mut(),
+            picture: ptr::null_mut(),
+            packet: ptr::null_mut(),
+            sws: ptr::null_mut(),
+            sws_from: None,
+            keyframe_next: true,
+        };
+        // SAFETY: every pointer is checked after allocation, and Drop frees whatever was set.
+        unsafe { e.init(s)? };
+        Ok(e)
+    }
+
+    unsafe fn init(&mut self, s: &Settings) -> anyhow::Result<()> {
+        let (w, h) = (i32::try_from(s.width)?, i32::try_from(s.height)?);
+        let fps = i32::try_from(s.fps)?;
+        let bitrate = i64::from(s.bitrate_kbps) * 1000;
+        let name = CString::new(match self.kind {
+            Kind::Vaapi => "h264_vaapi",
+            Kind::X264 => "libx264",
+        })?;
+        unsafe {
+            ff::av_log_set_level(ff::AV_LOG_ERROR);
+            let codec = ff::avcodec_find_encoder_by_name(name.as_ptr());
+            if codec.is_null() {
+                bail!("FFmpeg was built without {}", name.to_string_lossy());
+            }
+            self.ctx = ff::avcodec_alloc_context3(codec);
+            self.packet = ff::av_packet_alloc();
+            self.picture = ff::av_frame_alloc();
+            if self.ctx.is_null() || self.packet.is_null() || self.picture.is_null() {
+                bail!("out of memory opening the encoder");
+            }
+            let c = &mut *self.ctx;
+            c.width = w;
+            c.height = h;
+            c.time_base = ff::AVRational { num: 1, den: US };
+            c.framerate = ff::AVRational { num: fps, den: 1 };
+            c.bit_rate = bitrate;
+            c.rc_max_rate = bitrate;
+            c.rc_buffer_size = i32::try_from(bitrate / i64::from(fps)).unwrap_or(i32::MAX);
+            c.gop_size = fps;
+            c.max_b_frames = 0;
+            c.flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;
+            let mut opts: *mut ff::AVDictionary = ptr::null_mut();
+            let picture_format = match self.kind {
+                Kind::Vaapi => {
+                    let device = CString::new(s.device.as_str())?;
+                    check(
+                        ff::av_hwdevice_ctx_create(&mut self.device, ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI, device.as_ptr(), ptr::null_mut(), 0),
+                        "opening the VA-API device",
+                    )?;
+                    self.hw_frames = ff::av_hwframe_ctx_alloc(self.device);
+                    if self.hw_frames.is_null() {
+                        bail!("out of memory allocating VA-API frames");
+                    }
+                    let frames = &mut *((*self.hw_frames).data as *mut ff::AVHWFramesContext);
+                    frames.format = ff::AVPixelFormat::AV_PIX_FMT_VAAPI;
+                    frames.sw_format = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+                    frames.width = w;
+                    frames.height = h;
+                    frames.initial_pool_size = 4;
+                    check(ff::av_hwframe_ctx_init(self.hw_frames), "creating VA-API frames")?;
+                    c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_VAAPI;
+                    c.hw_frames_ctx = ff::av_buffer_ref(self.hw_frames);
+                    set(&mut opts, "rc_mode", "CBR")?;
+                    set(&mut opts, "async_depth", "1")?;
+                    set(&mut opts, "profile", "main")?;
+                    ff::AVPixelFormat::AV_PIX_FMT_NV12
+                }
+                Kind::X264 => {
+                    c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_YUV420P;
+                    set(&mut opts, "preset", "ultrafast")?;
+                    set(&mut opts, "tune", "zerolatency")?;
+                    set(&mut opts, "profile", "main")?;
+                    ff::AVPixelFormat::AV_PIX_FMT_YUV420P
+                }
+            };
+            let opened = ff::avcodec_open2(self.ctx, codec, &mut opts);
+            ff::av_dict_free(&mut opts);
+            check(opened, "opening the encoder")?;
+            let p = &mut *self.picture;
+            p.format = picture_format as i32;
+            p.width = w;
+            p.height = h;
+            check(ff::av_frame_get_buffer(self.picture, 0), "allocating the picture")?;
+        }
+        Ok(())
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// Converts `frame` into the picture, in place.
+    unsafe fn convert(&mut self, frame: &Frame<'_>) -> anyhow::Result<()> {
+        unsafe {
+            let from = source_format(frame.format);
+            if self.sws_from != Some(from) {
+                ff::sws_freeContext(self.sws);
+                let p = &*self.picture;
+                // SAFETY: an AVFrame's format is always a valid AVPixelFormat.
+                let to: ff::AVPixelFormat = std::mem::transmute(p.format);
+                self.sws = ff::sws_getContext(
+                    p.width,
+                    p.height,
+                    from,
+                    p.width,
+                    p.height,
+                    to,
+                    ff::SwsFlags::SWS_POINT as i32,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null(),
+                );
+                if self.sws.is_null() {
+                    bail!("cannot convert {from:?} pictures");
+                }
+                self.sws_from = Some(from);
+            }
+            check(ff::av_frame_make_writable(self.picture), "reusing the picture")?;
+            let needed = frame.stride as usize * frame.height as usize;
+            if frame.data.len() < needed || frame.width != (*self.picture).width as u32 || frame.height != (*self.picture).height as u32 {
+                bail!("frame size changed to {}x{}", frame.width, frame.height);
+            }
+            let src = [frame.data.as_ptr(), ptr::null(), ptr::null(), ptr::null()];
+            let src_stride = [frame.stride as i32, 0, 0, 0];
+            let p = &*self.picture;
+            ff::sws_scale(self.sws, src.as_ptr(), src_stride.as_ptr(), 0, p.height, p.data.as_ptr(), p.linesize.as_ptr());
+        }
+        Ok(())
+    }
+}
+
+impl EncoderBackend for H264 {
+    fn encode(&mut self, frame: Frame<'_>) -> anyhow::Result<Option<Packet>> {
+        // SAFETY: all pointers were set up by `init`, and the frames sent are owned here.
+        unsafe {
+            self.convert(&frame)?;
+            let pts = i64::try_from(frame.presented_us)?;
+            let keyframe = std::mem::take(&mut self.keyframe_next);
+            let pict_type = if keyframe { ff::AVPictureType::AV_PICTURE_TYPE_I } else { ff::AVPictureType::AV_PICTURE_TYPE_NONE };
+            let sent = match self.kind {
+                Kind::Vaapi => {
+                    let mut hw = ff::av_frame_alloc();
+                    if hw.is_null() {
+                        bail!("out of memory");
+                    }
+                    let r = (|| {
+                        check(ff::av_hwframe_get_buffer(self.hw_frames, hw, 0), "getting a VA-API surface")?;
+                        check(ff::av_hwframe_transfer_data(hw, self.picture, 0), "uploading the picture")?;
+                        (*hw).pts = pts;
+                        (*hw).pict_type = pict_type;
+                        check(ff::avcodec_send_frame(self.ctx, hw), "encoding")
+                    })();
+                    ff::av_frame_free(&mut hw);
+                    r
+                }
+                Kind::X264 => {
+                    (*self.picture).pts = pts;
+                    (*self.picture).pict_type = pict_type;
+                    check(ff::avcodec_send_frame(self.ctx, self.picture), "encoding")
+                }
+            };
+            sent?;
+            let mut out: Option<Packet> = None;
+            loop {
+                let r = ff::avcodec_receive_packet(self.ctx, self.packet);
+                if r == ff::AVERROR(ff::EAGAIN) || r == ff::AVERROR_EOF {
+                    break;
+                }
+                check(r, "reading an encoded packet")?;
+                let p = &*self.packet;
+                let data = std::slice::from_raw_parts(p.data, usize::try_from(p.size)?);
+                match &mut out {
+                    // More than one packet for one frame: keep them together.
+                    Some(prev) => prev.data.extend_from_slice(data),
+                    None => {
+                        out = Some(Packet {
+                            data: data.to_vec(),
+                            keyframe: p.flags & ff::AV_PKT_FLAG_KEY != 0,
+                            presented_us: u64::try_from(p.pts).unwrap_or_default(),
+                        })
+                    }
+                }
+                ff::av_packet_unref(self.packet);
+            }
+            Ok(out)
+        }
+    }
+
+    fn request_keyframe(&mut self) {
+        self.keyframe_next = true;
+    }
+}
+
+impl Drop for H264 {
+    fn drop(&mut self) {
+        // SAFETY: each free function accepts null and nulls the pointer it is given.
+        unsafe {
+            ff::sws_freeContext(self.sws);
+            ff::av_frame_free(&mut self.picture);
+            ff::av_packet_free(&mut self.packet);
+            ff::avcodec_free_context(&mut self.ctx);
+            ff::av_buffer_unref(&mut self.hw_frames);
+            ff::av_buffer_unref(&mut self.device);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gradient(w: u32, h: u32, shift: u32) -> Vec<u8> {
+        (0..w * h).flat_map(|i| [((i + shift) % 256) as u8, ((i / w) % 256) as u8, 128, 255]).collect()
+    }
+
+    fn encodes_every_frame_at_once(kind: Kind) {
+        let s = Settings { width: 320, height: 240, fps: 30, bitrate_kbps: 1000, device: DEFAULT_DEVICE.into() };
+        let mut e = match H264::open(kind, &s) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("skipping {kind:?}: {err:#}");
+                return;
+            }
+        };
+        for n in 0..10u32 {
+            let data = gradient(320, 240, n * 7);
+            let packet =
+                e.encode(Frame { width: 320, height: 240, stride: 320 * 4, format: PixelFormat::Xrgb8888, data: &data, presented_us: u64::from(n) * 33_333 });
+            let packet = packet.unwrap().unwrap_or_else(|| panic!("{kind:?}: frame {n} gave no packet right away"));
+            assert_eq!(packet.keyframe, n == 0, "{kind:?}: only the first frame is a keyframe");
+            assert_eq!(packet.presented_us, u64::from(n) * 33_333);
+            if n == 0 {
+                assert!(packet.data.starts_with(&[0, 0, 0, 1]) || packet.data.starts_with(&[0, 0, 1]), "Annex B start code");
+            }
+        }
+        e.request_keyframe();
+        let data = gradient(320, 240, 99);
+        let p =
+            e.encode(Frame { width: 320, height: 240, stride: 320 * 4, format: PixelFormat::Xrgb8888, data: &data, presented_us: 400_000 }).unwrap().unwrap();
+        assert!(p.keyframe, "{kind:?}: a requested keyframe comes next");
+    }
+
+    #[test]
+    fn x264_encodes_every_frame_at_once() {
+        encodes_every_frame_at_once(Kind::X264);
+    }
+
+    #[test]
+    fn vaapi_encodes_every_frame_at_once() {
+        encodes_every_frame_at_once(Kind::Vaapi);
+    }
+}

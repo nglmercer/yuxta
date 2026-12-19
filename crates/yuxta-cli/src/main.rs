@@ -1,6 +1,9 @@
 mod doctor;
+mod pipeline;
+mod record;
 mod session;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
@@ -25,6 +28,18 @@ enum Command {
     Doctor,
     /// Show the active session, connected devices and latency
     Status,
+    /// Development: record the virtual monitor into a raw H.264 file and print measurements
+    #[command(hide = true)]
+    Record {
+        file: PathBuf,
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+        /// Use x264 instead of VA-API
+        #[arg(long)]
+        software: bool,
+        #[command(flatten)]
+        monitor: UpArgs,
+    },
 }
 
 /// Flags that override `~/.config/yuxta/config.toml` for one session.
@@ -82,6 +97,9 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Doctor => doctor::run(),
         Command::Up(args) => report(Config::load().and_then(|c| args.apply(c)).and_then(|c| session::up(&c))),
+        Command::Record { file, seconds, software, monitor } => {
+            report(Config::load().and_then(|c| monitor.apply(c)).and_then(|c| record::record(&c, &file, seconds, software)))
+        }
         Command::Down => report(Config::load().and_then(|c| session::down(&c))),
         Command::Pair | Command::Status => {
             eprintln!("yuxta: this command is not implemented yet in {}; run `yuxta doctor` to check your system", env!("CARGO_PKG_VERSION"));
