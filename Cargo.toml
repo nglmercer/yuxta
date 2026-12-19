@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/yimis-source/yuxta"
+rust-version = "1.85"
+
+[workspace.dependencies]
+yuxta-core = { path = "crates/yuxta-core" }
+yuxta-hyprland = { path = "crates/yuxta-hyprland" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

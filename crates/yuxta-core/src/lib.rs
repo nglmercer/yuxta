@@ -1,0 +1,100 @@
+//! Shared types and the interfaces every backend implements.
+//!
+//! Each piece of the pipeline (virtual monitor, capture, encoding, transport,
+//! input) is a trait, so a new compositor or encoder is a new implementation
+//! and nothing else changes.
+
+pub mod config;
+
+pub use config::Config;
+
+/// The virtual monitor to create.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorSpec {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    /// Where it sits relative to the existing monitors, in the compositor's
+    /// own words (`auto-right` on Hyprland).
+    pub position: String,
+}
+
+/// A monitor the compositor reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Monitor {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Creates and removes the virtual monitor.
+pub trait DisplayBackend {
+    /// Creates the monitor and returns it as the compositor laid it out.
+    fn create(&self, spec: &MonitorSpec) -> anyhow::Result<Monitor>;
+    /// Removes the monitor; windows on it move back to a real one.
+    fn remove(&self, name: &str) -> anyhow::Result<()>;
+    /// Every monitor, virtual ones included.
+    fn monitors(&self) -> anyhow::Result<Vec<Monitor>>;
+}
+
+/// One captured frame, tightly packed.
+pub struct Frame<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub data: &'a [u8],
+    /// Microseconds on the monotonic clock when the compositor presented it.
+    pub presented_us: u64,
+}
+
+/// Captures one monitor.
+pub trait CaptureBackend {
+    /// Waits for the next frame and hands it to `sink`.
+    fn next_frame(&mut self, sink: &mut dyn FnMut(Frame<'_>) -> anyhow::Result<()>) -> anyhow::Result<()>;
+}
+
+/// One encoded access unit.
+pub struct Packet {
+    pub data: Vec<u8>,
+    pub keyframe: bool,
+    pub presented_us: u64,
+}
+
+/// Turns frames into a low-latency video stream.
+pub trait EncoderBackend {
+    fn encode(&mut self, frame: Frame<'_>) -> anyhow::Result<Option<Packet>>;
+    /// Makes the next packet a keyframe (a client just joined or lost data).
+    fn request_keyframe(&mut self);
+}
+
+/// What the device sends back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InputEvent {
+    /// A position on the virtual monitor, `0.0..=1.0` on each axis.
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Button {
+        button: Button,
+        pressed: bool,
+    },
+    Scroll {
+        dx: f64,
+        dy: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+}
+
+/// Drives the pointer on the virtual monitor only.
+pub trait InputBackend {
+    fn send(&mut self, event: InputEvent) -> anyhow::Result<()>;
+}

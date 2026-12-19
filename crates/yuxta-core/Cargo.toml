@@ -1,0 +1,12 @@
+[package]
+name = "yuxta-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"

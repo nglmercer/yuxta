@@ -1,0 +1,6 @@
+/target
+/web/node_modules
+/web/dist
+/packaging/*.pkg.tar.*
+/packaging/src
+/packaging/pkg

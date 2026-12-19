@@ -1,0 +1,41 @@
+pkgname=yuxta
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Turn any device with a browser into a real extended monitor for Linux'
+arch=('x86_64' 'aarch64')
+url='https://github.com/yimis-source/yuxta'
+license=('Apache-2.0')
+depends=('hyprland' 'pipewire' 'libva')
+optdepends=('xdg-desktop-portal-hyprland: PipeWire screen capture'
+            'libva-utils: VA-API checks in yuxta doctor'
+            'libva-mesa-driver: hardware encoding on AMD GPUs'
+            'intel-media-driver: hardware encoding on Intel GPUs')
+makedepends=('cargo' 'git')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 target/release/yuxta "$pkgdir/usr/bin/yuxta"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
