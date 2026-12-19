@@ -2,7 +2,7 @@
 //! fix it. Nothing here changes the system.
 
 use std::net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 use yuxta_core::Config;
@@ -42,7 +42,7 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let checks = [hyprland(), pipewire(), portal(), vaapi(), uinput(), firewall(config.port, local_address()), port(config.port), lan_address()];
+    let checks = [hyprland(), wayland(), vaapi(), firewall(config.port, local_address()), port(config.port), lan_address()];
     let checks: Vec<Check> = checks.into_iter().flatten().collect();
     let width = checks.iter().map(|c| c.name.len()).max().unwrap_or(0);
     for c in &checks {
@@ -99,32 +99,42 @@ fn hyprland() -> Vec<Check> {
 /// Oldest Hyprland yuxta has been tested on; older ones may work.
 const TESTED_HYPRLAND: (u32, u32) = (0, 57);
 
-fn runtime_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+/// What yuxta asks of the compositor: capture of one output and a pointer
+/// tied to one output.
+const PROTOCOLS: [(&str, &str, &str); 2] = [
+    ("Screen capture", "zwlr_screencopy_manager_v1", "it captures the virtual monitor"),
+    ("Virtual pointer", "zwlr_virtual_pointer_manager_v1", "it drives touch on the virtual monitor"),
+];
+
+struct Registry;
+
+impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry, wayland_client::globals::GlobalListContents> for Registry {
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
 }
 
-fn pipewire() -> Vec<Check> {
-    let socket = std::env::var_os("PIPEWIRE_REMOTE").map(PathBuf::from).or_else(|| runtime_dir().map(|d| d.join("pipewire-0")));
-    vec![match socket {
-        Some(s) if s.exists() => ok("PipeWire", format!("socket at {}", s.display())),
-        _ => fail(
-            "PipeWire",
-            "no PipeWire socket",
-            "install and start it: `sudo pacman -S pipewire wireplumber` and `systemctl --user enable --now pipewire wireplumber`",
-        ),
-    }]
-}
-
-fn portal() -> Vec<Check> {
-    let found = ["/usr/lib/xdg-desktop-portal-hyprland", "/usr/libexec/xdg-desktop-portal-hyprland"].into_iter().find(|p| Path::new(p).exists());
-    vec![match found {
-        Some(p) => ok("Screen-sharing portal", format!("xdg-desktop-portal-hyprland at {p}")),
-        None => warn(
-            "Screen-sharing portal",
-            "xdg-desktop-portal-hyprland not found",
-            "install it for PipeWire capture: `sudo pacman -S xdg-desktop-portal-hyprland`",
-        ),
-    }]
+fn wayland() -> Vec<Check> {
+    let globals = wayland_client::Connection::connect_to_env()
+        .map_err(anyhow::Error::from)
+        .and_then(|c| Ok(wayland_client::globals::registry_queue_init::<Registry>(&c)?.0.contents().clone_list()));
+    let globals = match globals {
+        Ok(g) => g,
+        Err(e) => return vec![fail("Wayland", format!("cannot connect ({e})"), "run yuxta inside your Hyprland session")],
+    };
+    PROTOCOLS
+        .iter()
+        .map(|(name, interface, why)| match globals.iter().find(|g| g.interface == *interface) {
+            Some(g) => ok(name, format!("{interface} version {}", g.version)),
+            None => fail(name, format!("the compositor does not offer {interface}"), format!("yuxta needs it, {why}: update Hyprland")),
+        })
+        .collect()
 }
 
 fn vaapi() -> Vec<Check> {
@@ -163,13 +173,6 @@ fn h264_encode(vainfo: &str) -> bool {
     vainfo.lines().any(|l| l.contains("VAProfileH264") && (l.contains("VAEntrypointEncSlice") || l.contains("VAEntrypointEncSliceLP")))
 }
 
-fn uinput() -> Vec<Check> {
-    vec![match std::fs::OpenOptions::new().write(true).open("/dev/uinput") {
-        Ok(_) => ok("uinput", "/dev/uinput is writable"),
-        Err(_) => warn("uinput", "/dev/uinput is not writable", "only needed by the uinput input backend; the default virtual pointer works without it"),
-    }]
-}
-
 fn firewall(port: u16, lan: Option<IpAddr>) -> Vec<Check> {
     let from = match lan {
         Some(IpAddr::V4(ip)) => {
@@ -185,9 +188,11 @@ fn firewall(port: u16, lan: Option<IpAddr>) -> Vec<Check> {
     vec![match active.first() {
         None => ok("Firewall", "no active firewall service"),
         Some(&"firewalld") => warn("Firewall", "firewalld is active", format!("allow the port: `sudo firewall-cmd --add-port={port}/tcp`")),
-        Some(&"ufw") => {
-            warn("Firewall", "ufw is active", format!("allow the port on your network only: `sudo ufw allow from {from} to any port {port} proto tcp`"))
-        }
+        Some(&"ufw") => warn(
+            "Firewall",
+            "ufw is active; its rules need root to read, so whether the port is open is unknown",
+            format!("if the device cannot connect, allow the port on your network only: `sudo ufw allow from {from} to any port {port} proto tcp`"),
+        ),
         Some(unit) => warn("Firewall", format!("{unit} is active"), format!("make sure TCP port {port} is open to your local network")),
     }]
 }

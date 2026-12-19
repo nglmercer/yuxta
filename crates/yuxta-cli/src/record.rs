@@ -31,6 +31,7 @@ pub fn record(config: &Config, file: &Path, seconds: u64, software: bool) -> any
     let monitor = display.create(&config.monitor())?;
     let result = (|| {
         let capture = pipeline::start(&monitor.name)?;
+        capture.active.store(true, std::sync::atomic::Ordering::Relaxed);
         let settings = Settings {
             width: monitor.width,
             height: monitor.height,

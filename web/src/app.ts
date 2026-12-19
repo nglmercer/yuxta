@@ -29,7 +29,7 @@ function show(text: string): void {
   statusBox.hidden = text === "";
 }
 
-const stats = { decoded: 0, chunks: 0, keyframes: 0, skipped: 0, latency: "" };
+const stats = { decoded: 0, chunks: 0, keyframes: 0, skipped: 0, latency: "", screenOn: false };
 // A decoder slower than the stream would queue frames and fall further behind each second.
 const MAX_DECODE_QUEUE = 2;
 const SYNC_MS = 2000;
@@ -102,6 +102,31 @@ async function newDecoder(codec: string, width: number, height: number): Promise
 
 let socket: WebSocket | null = null;
 
+// Keeps the device's screen on while it shows the monitor. The browser
+// drops the lock whenever the page is hidden, so take it again on return.
+let wakeLock: WakeLockSentinel | null = null;
+
+async function keepScreenOn(): Promise<void> {
+  if (!("wakeLock" in navigator) || document.visibilityState !== "visible") return;
+  if (wakeLock !== null && !wakeLock.released) return;
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+    stats.screenOn = true;
+    wakeLock.addEventListener("release", () => (stats.screenOn = false));
+  } catch {
+    wakeLock = null;
+  }
+}
+
+function letScreenSleep(): void {
+  void wakeLock?.release();
+  wakeLock = null;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (socket?.readyState === WebSocket.OPEN) void keepScreenOn();
+});
+
 function send(msg: string): void {
   if (socket?.readyState === WebSocket.OPEN) socket.send(msg);
 }
@@ -144,6 +169,7 @@ function centroid(touches: TouchList): { x: number; y: number } {
 
 canvas.addEventListener("touchstart", (e) => {
   e.preventDefault();
+  void keepScreenOn();
   clearTimeout(holdTimer);
   if (e.touches.length === 1 && mode === "idle") {
     const t = e.touches[0];
@@ -224,7 +250,10 @@ function connect(): void {
   const ws = new WebSocket(`wss://${location.host}/ws?t=${encodeURIComponent(token)}`);
   socket = ws;
   clock.samples = [];
-  ws.addEventListener("open", () => send(`t ${performance.now()}`));
+  ws.addEventListener("open", () => {
+    send(`t ${performance.now()}`);
+    void keepScreenOn();
+  });
   ws.binaryType = "arraybuffer";
   ws.onmessage = (event) => {
     if (typeof event.data === "string") {
@@ -255,6 +284,7 @@ function connect(): void {
     decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: bytes.subarray(10) }));
   };
   ws.onclose = (event) => {
+    letScreenSleep();
     if (event.code === 4001) {
       show("This link has expired. Open the new link or QR code that `yuxta up` shows.");
       return;

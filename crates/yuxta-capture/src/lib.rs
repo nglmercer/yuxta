@@ -57,10 +57,18 @@ pub struct Screencopy {
     state: State,
     output: wl_output::WlOutput,
     buffer: Option<Buffer>,
+    /// Copy the next frame right away instead of waiting for a change.
+    now: bool,
     _connection: Connection,
 }
 
 impl Screencopy {
+    /// Makes the next frame come at once, even if nothing changed: after a
+    /// pause, the last frame seen may be out of date.
+    pub fn refresh(&mut self) {
+        self.now = true;
+    }
+
     pub fn connect(output: &str) -> anyhow::Result<Self> {
         let connection = Connection::connect_to_env().context("connecting to the Wayland display (is WAYLAND_DISPLAY set?)")?;
         let mut queue = connection.new_event_queue();
@@ -81,7 +89,7 @@ impl Screencopy {
             let names: Vec<&str> = state.outputs.iter().filter_map(|(_, n)| n.as_deref()).collect();
             bail!("no output named {output} (found: {})", names.join(", "));
         };
-        Ok(Self { queue, state, output, buffer: None, _connection: connection })
+        Ok(Self { queue, state, output, buffer: None, now: true, _connection: connection })
     }
 
     fn dispatch_until(&mut self, done: impl Fn(&FrameState) -> bool) -> anyhow::Result<()> {
@@ -139,7 +147,11 @@ impl CaptureBackend for Screencopy {
             let key = self.state.frame.buffer.context("the compositor offered no shared-memory buffer")?;
             let format = pixel_format(key.0).with_context(|| format!("unsupported pixel format {:?}", key.0))?;
             let wl = self.buffer_for(key)?.wl.clone();
-            frame.copy_with_damage(&wl);
+            if std::mem::take(&mut self.now) {
+                frame.copy(&wl);
+            } else {
+                frame.copy_with_damage(&wl);
+            }
             self.dispatch_until(|f| f.ready_us.is_some())?;
             if self.state.frame.y_invert {
                 bail!("upside-down frames are not supported yet");

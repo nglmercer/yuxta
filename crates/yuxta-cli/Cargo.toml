@@ -22,4 +22,5 @@ yuxta-capture.workspace = true
 yuxta-encode.workspace = true
 yuxta-transport.workspace = true
 yuxta-input.workspace = true
+wayland-client = "0.31.15"
 qrcode = { version = "0.15.0", default-features = false }

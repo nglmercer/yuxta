@@ -1335,6 +1335,7 @@ dependencies = [
  "qrcode",
  "rustix",
  "signal-hook",
+ "wayland-client",
  "yuxta-capture",
  "yuxta-core",
  "yuxta-encode",

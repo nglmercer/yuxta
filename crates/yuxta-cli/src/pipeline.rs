@@ -25,6 +25,8 @@ impl OwnedFrame {
     }
 }
 
+/// How often a paused capture checks whether to start again.
+const PAUSED_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 /// Frames waiting for the encoder: one, the newest.
 const QUEUE: usize = 1;
 /// Buffers in circulation: one being filled, one queued, one being encoded
@@ -36,6 +38,9 @@ pub struct Capture {
     /// Give buffers back here once encoded, so no frame allocates.
     pub recycle: SyncSender<Vec<u8>>,
     pub dropped: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Capture only while true: nobody watching costs the compositor and
+    /// us nothing. Off at the start.
+    pub active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _thread: JoinHandle<()>,
 }
 
@@ -49,11 +54,13 @@ pub fn start(output: &str) -> anyhow::Result<Capture> {
     let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let dropped_count = std::sync::Arc::clone(&dropped);
     let recycle_own = recycle.clone();
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let active_own = std::sync::Arc::clone(&active);
     let thread = std::thread::Builder::new()
         .name("yuxta-capture".into())
-        .spawn(move || run(&mut screencopy, &tx, &spare, &recycle_own, &dropped_count))
+        .spawn(move || run(&mut screencopy, &tx, &spare, &recycle_own, &dropped_count, &active_own))
         .context("starting the capture thread")?;
-    Ok(Capture { frames, recycle, dropped, _thread: thread })
+    Ok(Capture { frames, recycle, dropped, active, _thread: thread })
 }
 
 fn run(
@@ -62,8 +69,18 @@ fn run(
     spare: &Receiver<Vec<u8>>,
     recycle: &SyncSender<Vec<u8>>,
     dropped: &std::sync::atomic::AtomicUsize,
+    active: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
     loop {
+        if !active.load(std::sync::atomic::Ordering::Relaxed) {
+            while !active.load(std::sync::atomic::Ordering::Relaxed) {
+                if std::sync::Arc::strong_count(active) == 1 {
+                    return;
+                }
+                std::thread::sleep(PAUSED_POLL);
+            }
+            screencopy.refresh();
+        }
         let Ok(mut data) = spare.recv() else { return };
         let mut owned = None;
         let got = screencopy.next_frame(&mut |f| {

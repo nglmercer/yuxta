@@ -111,6 +111,19 @@ pub trait InputBackend {
     fn send(&mut self, event: InputEvent) -> anyhow::Result<()>;
 }
 
+/// Carries video to the device and its requests back. Touch arrives on the
+/// channel the transport hands out when it starts.
+pub trait Transport {
+    /// Whether a device is connected now.
+    fn has_client(&self) -> bool;
+    /// Whether the device asked for a keyframe since the last call.
+    fn take_keyframe_request(&self) -> bool;
+    /// Sends `packet` to the device, if one is connected.
+    fn send_video(&self, packet: &Packet);
+    /// The device's latest latency report since the last call, if any.
+    fn take_latency(&self) -> Option<String>;
+}
+
 /// Monotonic clock in microseconds, the clock screencopy timestamps use.
 pub fn now_us() -> u64 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);

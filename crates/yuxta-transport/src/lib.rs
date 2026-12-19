@@ -21,7 +21,7 @@ use anyhow::Context as _;
 use tungstenite::protocol::frame::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Message, WebSocket};
-use yuxta_core::{InputEvent, Packet};
+use yuxta_core::{InputEvent, Packet, Transport};
 
 /// Leading byte of a video message.
 const MSG_VIDEO: u8 = 0;
@@ -124,23 +124,25 @@ impl Server {
             .context("starting the web server")?;
         Ok((Self { shared, addr }, events))
     }
+}
 
+impl Transport for Server {
     /// The device's latest latency report since the last call, if any.
-    pub fn take_latency(&self) -> Option<String> {
+    fn take_latency(&self) -> Option<String> {
         self.shared.latency.lock().ok()?.take()
     }
 
-    pub fn has_client(&self) -> bool {
+    fn has_client(&self) -> bool {
         self.shared.client.lock().is_ok_and(|c| c.is_some())
     }
 
     /// Whether a device asked for a keyframe since the last call.
-    pub fn take_keyframe_request(&self) -> bool {
+    fn take_keyframe_request(&self) -> bool {
         self.shared.keyframe_wanted.swap(false, Ordering::Relaxed)
     }
 
     /// Sends `packet` to the device, if one is connected.
-    pub fn send_video(&self, packet: &Packet) {
+    fn send_video(&self, packet: &Packet) {
         if packet.keyframe
             && let Ok(mut config) = self.shared.config.lock()
             && config.is_none()

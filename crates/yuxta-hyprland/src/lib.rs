@@ -53,7 +53,7 @@ pub fn major_minor(version: &str) -> Option<(u32, u32)> {
 }
 
 /// How long Hyprland may take to show a change in `hyprctl monitors`.
-const SETTLE: Duration = Duration::from_secs(3);
+const SETTLE: Duration = Duration::from_secs(10);
 /// How often to look while waiting for it.
 const POLL: Duration = Duration::from_millis(50);
 

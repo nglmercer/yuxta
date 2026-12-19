@@ -8,6 +8,7 @@ Each piece of the pipeline is a trait in `crates/yuxta-core/src/lib.rs`:
 | `CaptureBackend` | A new way to capture a monitor |
 | `EncoderBackend` | A new encoder (NVENC, x264, AV1) |
 | `InputBackend` | A new way to drive the pointer |
+| `Transport` | A new way to reach the device (another protocol than HTTPS and a WebSocket) |
 
 ## Steps
 

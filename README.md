@@ -9,10 +9,10 @@ Yuxta turns any device with a browser (a tablet, a phone, another computer) into
 ## Requirements (0.1)
 
 - Linux with **Hyprland** (Wayland). Sway, X11, KDE Plasma and GNOME are planned.
-- PipeWire, and `xdg-desktop-portal-hyprland` for PipeWire capture.
+- FFmpeg (for VA-API and libx264 encoding).
 - A GPU with VA-API H.264 encoding (AMD or Intel). Software encoding is the fallback.
 - The PC and the device on the same local network.
-- On the device: a modern browser.
+- On the device: a modern browser with WebCodecs H.264 decoding (recent Chrome, Edge, Safari 16.4 or later, Firefox 130 or later). The screen stays on while it shows the monitor, where the browser supports it.
 
 ## Install
 

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use rustix::process::{Pid, Signal};
-use yuxta_core::{Config, DisplayBackend, EncoderBackend, InputBackend};
+use yuxta_core::{Config, DisplayBackend, EncoderBackend, InputBackend, Transport};
 use yuxta_encode::{H264, Settings};
 use yuxta_hyprland::Hyprland;
 use yuxta_transport::Server;
@@ -158,12 +158,17 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
             (true, false) => {
                 println!("Device connected.");
                 (connected, alone_since) = (true, None);
+                if let Some(old) = last.take() {
+                    let _ = capture.recycle.send(old.data);
+                }
+                capture.active.store(true, Ordering::Relaxed);
                 session.device = "connected".into();
                 session.write()?;
             }
             (false, true) => {
                 println!("Device disconnected; waiting for it to come back.");
                 (connected, alone_since) = (false, Some(Instant::now()));
+                capture.active.store(false, Ordering::Relaxed);
                 session.device = "none".into();
                 session.write()?;
             }
@@ -215,11 +220,23 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_qr(text: &str) {
+fn qr(text: &str) -> String {
     match qrcode::QrCode::new(text) {
-        Ok(code) => println!("{}", code.render::<qrcode::render::unicode::Dense1x2>().quiet_zone(true).build()),
-        Err(e) => eprintln!("yuxta: cannot draw the QR code ({e}); type the address instead"),
+        Ok(code) => code.render::<qrcode::render::unicode::Dense1x2>().quiet_zone(true).build(),
+        Err(e) => format!("(cannot draw the QR code: {e}; type the address instead)"),
     }
+}
+
+fn print_qr(text: &str) {
+    println!("{}", qr(text));
+}
+
+/// Writes `text` to standard output, ending quietly when the reader went away
+/// (`yuxta status | head`) instead of failing.
+fn emit(text: &str) {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
 /// Stops a running `yuxta up`, then makes sure no virtual monitor is left.
@@ -250,26 +267,29 @@ pub fn down(config: &Config) -> anyhow::Result<()> {
 pub fn pair() -> anyhow::Result<()> {
     let Some(s) = Session::current()? else { bail!("yuxta is not running; start it with `yuxta up`") };
     anyhow::ensure!(!s.url.is_empty(), "the session is still starting; try again in a moment");
-    println!("Open this on the device, or scan the code:\n\n  {}\n", s.url);
-    print_qr(&s.url);
-    println!("One device at a time: a new one takes over from the one connected now.");
+    emit(&format!(
+        "Open this on the device, or scan the code:\n\n  {}\n\n{}\nOne device at a time: a new one takes over from the one connected now.\n",
+        s.url,
+        qr(&s.url)
+    ));
     Ok(())
 }
 
 /// `yuxta status`: the running session, its device and its measurements.
 pub fn status() -> anyhow::Result<()> {
     let Some(s) = Session::current()? else {
-        println!("yuxta is not running.");
+        emit("yuxta is not running.\n");
         return Ok(());
     };
-    println!("Running: pid {}, virtual monitor {}.", s.pid, s.monitor);
-    println!("Device: {}.", if s.device == "connected" { "connected" } else { "none" });
+    let mut text = format!("Running: pid {}, virtual monitor {}.\n", s.pid, s.monitor);
+    text += &format!("Device: {}.\n", if s.device == "connected" { "connected" } else { "none" });
     if !s.stats.is_empty() {
-        println!("Measured: {}.", s.stats);
+        text += &format!("Measured: {}.\n", s.stats);
     }
     if !s.url.is_empty() {
-        println!("Address: {} (run `yuxta pair` for the QR code).", s.url.split('?').next().unwrap_or_default());
+        text += &format!("Address: {} (run `yuxta pair` for the QR code).\n", s.url.split('?').next().unwrap_or_default());
     }
+    emit(&text);
     Ok(())
 }
 
