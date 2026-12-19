@@ -5,6 +5,7 @@
 use std::process::Command;
 
 use anyhow::{Context as _, bail};
+use yuxta_core::ipc::Operation;
 use yuxta_core::{DisplayBackend, Monitor, MonitorSpec};
 
 /// Whether this process runs inside a Sway session.
@@ -42,7 +43,23 @@ impl Sway {
     }
 }
 
+fn ipc_command(op: &Operation) -> anyhow::Result<Vec<String>> {
+    op.validate()?;
+    const TRANSFORMS: [&str; 8] = ["normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"];
+    Ok(match op {
+        Operation::Native(args) => args.clone(),
+        Operation::MoveWindow(output) => vec![format!("move container to output {output}")],
+        Operation::Workspace(output, workspace) => vec![format!("workspace {workspace}; move workspace to output {output}")],
+        Operation::Scale(output, factor) => vec![format!("output {output} scale {factor}")],
+        Operation::Transform(output, n) => vec![format!("output {output} transform {}", TRANSFORMS[*n as usize])],
+    })
+}
+
 impl DisplayBackend for Sway {
+    fn ipc(&self, operation: &Operation) -> anyhow::Result<String> {
+        swaymsg(&ipc_command(operation)?.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
     fn create(&self, spec: &MonitorSpec) -> anyhow::Result<Monitor> {
         let before = self.monitors()?;
         swaymsg(&["create_output"])?;
@@ -100,6 +117,13 @@ mod tests {
 
     fn m(name: &str, x: i32, y: i32, width: u32, height: u32) -> Monitor {
         Monitor { name: name.into(), x, y, width, height }
+    }
+
+    #[test]
+    fn builds_sway_commands() {
+        assert_eq!(ipc_command(&Operation::Transform("DP-1".into(), 5)).unwrap(), ["output DP-1 transform flipped-90"]);
+        assert_eq!(ipc_command(&Operation::Workspace("DP-2".into(), "2".into())).unwrap(), ["workspace 2; move workspace to output DP-2"]);
+        assert!(ipc_command(&Operation::Transform("DP-1".into(), 8)).is_err());
     }
 
     #[test]
