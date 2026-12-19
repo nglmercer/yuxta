@@ -17,6 +17,15 @@ separate decode, audio and UI queues. No Android build is needed for the
 | Telemetry | Send `t` with elapsed realtime in ms. Use `time` replies to map local time to the PC clock as in v1. Send `l` every five seconds with non-refinement frame percentiles, RTT, sample count and arrival median. |
 | Lifecycle | Release held input before backgrounding, close the socket and free codecs. Back off transient reconnects. Handle codes 4001–4004 explicitly, including stopping after replacement. |
 
+## Host-controlled output changes
+
+Keep the socket and device identity when the PC changes modes or routes
+the viewer to another monitor. Treat even an identical `config` as a new
+stream boundary. Discard queued pictures, wait for the new keyframe and
+update touch mapping to the rendered surface. Test with two same-size
+extensions and then switch to a different-size mirror. Preview and routing
+controls are local to the PC and need no APK endpoint or permission.
+
 ## USB acceptance test
 
 Enable USB debugging, connect one authorized Android device by data cable,

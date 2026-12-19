@@ -3,8 +3,10 @@
 The browser and a native viewer use the same protocol. The wire codec lives
 in `yuxta_core::protocol`. `MediaSink` accepts frames and changes of encoded
 size, while `Transport` reports viewer feedback. Each viewer has its own
-input identity, queue and keyframe recovery state. All see the same monitor,
-encoded once.
+input identity, queue and keyframe recovery state. The host assigns each viewer
+to one monitor. Viewers on the same monitor
+share one encoder. The host can change that assignment without a new hello,
+a new socket or a new wire message. Input coordinates follow the assignment.
 
 ## Pairing and lifetime
 
@@ -91,7 +93,9 @@ Control replies are JSON objects following the byte 1 tag.
 
 Configure an Annex B decoder using the codec from the sequence parameter
 set and encoded dimensions. The PC sends config before the first keyframe
-and again when the codec or dimensions change. Replace the previous decoder,
+and again when the codec, dimensions or source change. A repeated identical
+config can signal a switch between two monitors of the same size.
+Replace the previous decoder,
 discard deltas until a keyframe and request another keyframe if setup was
 asynchronous. A full viewer queue drops video until the next keyframe and
 requests one from the shared encoder. Other viewers can continue decoding.

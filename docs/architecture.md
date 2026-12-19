@@ -43,8 +43,52 @@ With no profiles, start the configured extension eagerly. An explicit
 `mirror [output]` selects an active connector. With profiles, `up` starts
 the authenticated listener and publishes the QR before opening a desktop.
 The first admitted viewer selects the first matching profile. Profile
-values inherit global settings and CLI overrides win. The selected output
-remains fixed for this session. All viewers share a single encoder.
+values inherit global settings and CLI overrides win. The local user can also choose a mode while waiting, which provisions
+the global settings. A preview never selects a profile. Each viewer's
+matching extension profile independently supplies an optional route.
+
+## Local control center
+
+The existing loopback GUI still checks Host and its random GUI token.
+It reads the pairing URL from the private session file. The new GUI
+routes additionally require the current session token in `session`.
+The GUI forwards requests to `control.sock` under the session runtime
+directory. No additional TCP port or browser certificate exception is
+needed. The LAN listener has no preview or mode control route.
+
+| Loopback request | Effect |
+|---|---|
+| GET `/api/status` | Existing GUI bootstrap, extended with mode and device snapshots fetched using the session token |
+| GET `/decoder.js` | Same compiled WebCodecs module as the HTTPS device client |
+| WebSocket `/preview/1` or `/preview/2` | Read-only v1 video via a private Unix stream. Only keyframe requests affect the stream |
+| POST `/api/mode/{mirror,extend,extend2}` | Session loop stages the new layout and returns success or the compositor error |
+| POST `/api/route/{id}/{1,2}` | Change one connection's preferred output and release held input on its old pointer |
+
+The session owns one capture, encoder, last picture, pacing clock and
+input backend per output. Each output encodes once for all its subscribers.
+Capture pauses independently when no subscriber is watching. The preview
+uses the same bounded video queues, with a separate limit of four local
+connections. It has no audio, input, device hooks or effect on idle timeout.
+The input test keeps only the latest parsed event per connection and its
+Unix receipt time in milliseconds in memory. Committed text is redacted.
+
+On Sway and Hyprland, a mode change opens replacement resources before
+retiring the old source. A failed open releases staged monitors. A failed
+removal is reported to the GUI. Sway 1.7 blocks Extend 2 and may require restarting Sway to
+clear a headless output. A second extension uses the configured name
+plus `-2` on Hyprland and a compositor-assigned name on Sway. Explicit
+coordinates apply to monitor 1, with monitor 2 placed automatically to
+the right. KDE and GNOME currently tie capture and input to a single
+desktop session. X11 captures a fixed rectangle and needs an unused connector for extension.
+These backends require a session restart to switch source and do not
+support two extensions.
+
+The transport selects a source per viewer. Changes invalidate that
+viewer's config and request a keyframe even at the same dimensions.
+The input worker resolves the same route under a lock shared with layout
+changes. Absolute pointer input follows the selected monitor. Desktop
+focus and relative motion are still shared. Quality updates stage all
+replacement encoders before applying the new tuple to both outputs.
 
 `DisplayBackend::mirror` uses the existing output's capture and input paths.
 KWin streams a wl_output, Mutter records a connector, and X11 reads the
@@ -55,7 +99,7 @@ Only the local CLI and locally configured commands have access to IPC.
 
 The session owns a map of active connection IDs. It queues session-up
 after capture and input initialization, then device events in admission
-order. The last disconnect pauses capture, drops the optional audio child
+order. The last device disconnect drops the optional audio child
 and arms the idle timer. A new device cancels it. Positive timeout expiry
 queues idle and exits. Session errors and helper exits enqueue error
 events. One bounded hook worker runs local shell commands serially with
@@ -64,7 +108,7 @@ remaining devices and a final session-down after cleanup.
 
 ## Cleaning up
 
-`yuxta up` writes its pid, mode, pairing address, device count, measurements and monitor name to `$XDG_RUNTIME_DIR/yuxta/session`. Ctrl+C, SIGTERM, SIGHUP and `yuxta down` remove an owned extension, and Hyprland moves its workspaces and windows back to a real monitor. A mirror releases its stream. Both mirror and waiting records bypass output removal, even during stale-session cleanup after SIGKILL. Run `yuxta down` for a stale extension.
+`yuxta up` writes its pid, mode, pairing address, device count, measurements and both monitor names to `$XDG_RUNTIME_DIR/yuxta/session`. Ctrl+C, SIGTERM, SIGHUP and `yuxta down` remove owned extensions, and Hyprland moves its workspaces and windows back to a real monitor. A mirror releases its stream. Both mirror and waiting records bypass output removal, even during stale-session cleanup after SIGKILL. Run `yuxta down` for a stale extension.
 
 ## Measured capture and encoding (milestone 3)
 

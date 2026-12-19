@@ -50,7 +50,7 @@ An AUR package is coming.
 | `yuxta pair` | Shows the running session's address and QR code again |
 | `yuxta doctor` | Checks the compositor, dependencies, GPU, firewall and network, with a fix for each problem |
 | `yuxta status` | Shows the active session, connected devices and latency |
-| `yuxta gui` | Opens a control page in the browser, for use without a terminal: start and stop, the QR code, the measurements and the checks. The package also adds Yuxta to the applications menu |
+| `yuxta gui` | Opens the local control center with preview, mode switching, device routing, input test, pairing and PC checks. The package also adds Yuxta to the applications menu |
 
 ## Configuration
 
@@ -70,6 +70,15 @@ audio = false
 discovery = false
 ```
 
+### Control center
+
+Run `yuxta gui` to start a session or manage one already running. To try two devices, set `max_devices = 2` in the configuration or run `yuxta up --max-devices 2` first. Open the control page in a browser with WebCodecs H.264 support.
+
+- **Mirror** duplicates an active connector. **Extend 1** creates one virtual monitor. **Extend 2** adds a second with the same size and refresh rate. Hyprland and Sway 1.8+ support live changes. On Sway 1.7 Extend 2 is unavailable and a single headless monitor can remain until Sway restarts.
+- On KDE Plasma, GNOME and X11, stop the session and choose **Mirror** or **Default mode** before starting again. These backends support a single source. A restart changes the pairing link.
+- The read-only **Live preview** works without a paired device and uses no device slot. With profiles, choose a mode to use global settings immediately or let the first device select the initial profile. In Extend 2 the preview selector changes only what you see locally.
+- Under **Devices & input test**, select a monitor for each device. Viewers keep their connections. Returning to one output moves everyone to monitor 1. Bringing back the second restores assignments for connected devices. The last input and its receipt time confirm delivery to the server. Text content stays hidden. Check the desktop itself to verify the application received the input.
+
 ### Share and control a session
 
 - Use `yuxta mirror DP-1` for an existing connector. Omitting the name selects the first active output after filtering common virtual names. Specify a name on nested desktops or when the choice matters. Stopping a mirror leaves the output enabled.
@@ -82,7 +91,7 @@ discovery = false
 
 ### Profiles and hooks
 
-Append any of these sections to the configuration. With profiles present, `yuxta up` publishes the QR first. The first authenticated viewer selects the shared output by case-insensitive device name substring, in file order. A missing or empty `device` matches all. Unmatched viewers get the usual extension. Without profiles the monitor starts immediately as before. Explicit `yuxta mirror` bypasses profiles.
+Append any of these sections to the configuration. With profiles present, `yuxta up` publishes the QR first. The first authenticated viewer selects the initial mode and stream settings by case-insensitive device name substring, in file order. A missing or empty `device` matches all. Unmatched viewers get the usual extension. Without profiles the monitor starts immediately as before. Explicit `yuxta mirror` bypasses initial profile selection.
 
 ```toml
 [hooks]
@@ -97,6 +106,7 @@ on_error = ['notify-send "Yuxta error" "$YUXTA_ERROR"']
 name = "Desk tablet"
 device = "tablet"
 mode = "extend"
+output = "2" # preferred monitor when Extend 2 is active
 width = 1600
 height = 1000
 refresh_hz = 60
@@ -112,7 +122,7 @@ output = "DP-1"
 encoder = "x264"
 ```
 
-Use the device name field in **Controls** to set the label for future sessions, or append `&device=Tablet` to the pairing URL. By default the browser derives a label from its platform. The first choice lasts until shutdown, including reconnects during the grace period. Encoder choices are `auto` (VA-API with software fallback), `vaapi` and `x264`. A mirror uses the output's geometry. The last disconnect arms `disconnect_timeout_s` (default 300, zero disables it). Reconnecting cancels the timer. Expiry queues `on_idle` and stops the session.
+Use the device name field in **Controls** to set the label for future sessions, or append `&device=Tablet` to the pairing URL. By default the browser derives a label from its platform. Initial settings persist across reconnects until changed in the control center. For each device, an extension profile can prefer `output = "1"` (default) or `output = "2"`. A manual assignment lasts for that connection. A mirror profile uses `output` for a connector name. Encoder choices are `auto` (VA-API with software fallback), `vaapi` and `x264`. A mirror uses the output's geometry. The last disconnect arms `disconnect_timeout_s` (default 300, zero disables it). Reconnecting cancels the timer. Expiry queues `on_idle` and stops the session.
 
 Hooks run in order via `/bin/sh -c` as the desktop user. For example, to move the focused window on Hyprland or Sway, set `on_device_connect = ['yuxta ipc move-window "$YUXTA_MONITOR"']`. See [desktop IPC coverage](docs/adding-a-backend.md) for workspace assignment, scale, transform and native commands.
 
