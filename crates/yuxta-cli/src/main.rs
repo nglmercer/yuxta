@@ -1,8 +1,10 @@
 mod doctor;
+mod session;
 
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+use yuxta_core::Config;
 
 #[derive(Parser)]
 #[command(name = "yuxta", version, about = "Your tablet, to one side: any device with a browser as an extended monitor")]
@@ -14,7 +16,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create the virtual monitor, start streaming and show the URL and QR code
-    Up,
+    Up(UpArgs),
     /// Stop streaming and remove the virtual monitor
     Down,
     /// Pair a new device with a PIN or QR code
@@ -25,11 +27,63 @@ enum Command {
     Status,
 }
 
+/// Flags that override `~/.config/yuxta/config.toml` for one session.
+#[derive(Args)]
+struct UpArgs {
+    /// Name of the virtual monitor
+    #[arg(long)]
+    name: Option<String>,
+    /// Width in pixels
+    #[arg(long)]
+    width: Option<u32>,
+    /// Height in pixels
+    #[arg(long)]
+    height: Option<u32>,
+    /// Refresh rate in Hz
+    #[arg(long)]
+    refresh: Option<u32>,
+    /// Position next to your monitors: auto-right, auto-left, or XxY such as 1920x0
+    #[arg(long)]
+    position: Option<String>,
+    /// Video bitrate in kbit/s
+    #[arg(long)]
+    bitrate: Option<u32>,
+    /// Port of the web server
+    #[arg(long)]
+    port: Option<u16>,
+}
+
+impl UpArgs {
+    fn apply(self, mut c: Config) -> anyhow::Result<Config> {
+        c.monitor_name = self.name.unwrap_or(c.monitor_name);
+        c.width = self.width.unwrap_or(c.width);
+        c.height = self.height.unwrap_or(c.height);
+        c.refresh_hz = self.refresh.unwrap_or(c.refresh_hz);
+        c.position = self.position.unwrap_or(c.position);
+        c.bitrate_kbps = self.bitrate.unwrap_or(c.bitrate_kbps);
+        c.port = self.port.unwrap_or(c.port);
+        c.validate()?;
+        Ok(c)
+    }
+}
+
+fn report(result: anyhow::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("yuxta: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
         Command::Doctor => doctor::run(),
-        Command::Up | Command::Down | Command::Pair | Command::Status => {
+        Command::Up(args) => report(Config::load().and_then(|c| args.apply(c)).and_then(|c| session::up(&c))),
+        Command::Down => report(Config::load().and_then(|c| session::down(&c))),
+        Command::Pair | Command::Status => {
             eprintln!("yuxta: this command is not implemented yet in {}; run `yuxta doctor` to check your system", env!("CARGO_PKG_VERSION"));
             ExitCode::from(2)
         }

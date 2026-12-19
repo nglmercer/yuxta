@@ -74,7 +74,10 @@ impl Config {
         anyhow::ensure!((320..=7680).contains(&self.width) && (240..=4320).contains(&self.height), "resolution must be between 320x240 and 7680x4320");
         anyhow::ensure!((1..=240).contains(&self.refresh_hz), "refresh_hz must be between 1 and 240");
         anyhow::ensure!((500..=200_000).contains(&self.bitrate_kbps), "bitrate_kbps must be between 500 and 200000");
-        anyhow::ensure!(!self.position.is_empty() && !self.position.contains([',', '\n', ' ']), "position must be one word, such as auto-right or 1920x0");
+        anyhow::ensure!(
+            !self.position.is_empty() && self.position.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+            "position must be one word, such as auto-right or 1920x0"
+        );
         Ok(())
     }
 
@@ -100,5 +103,6 @@ mod tests {
         assert!(Config::parse("width = 10").is_err());
         assert!(Config::parse("monitor_name = \"A,B\"").is_err(), "would break the hyprctl rule");
         assert!(Config::parse("position = \"auto-right,1\"").is_err());
+        assert!(Config::parse("position = \"a\\\" })\"").is_err(), "would break out of the Lua string");
     }
 }

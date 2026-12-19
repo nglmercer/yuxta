@@ -2,7 +2,10 @@
 
 use std::process::Command;
 
+use std::time::{Duration, Instant};
+
 use anyhow::{Context as _, bail};
+use yuxta_core::{DisplayBackend, Monitor, MonitorSpec};
 
 /// How this Hyprland takes config changes at runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +52,104 @@ pub fn major_minor(version: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
+/// How long Hyprland may take to show a change in `hyprctl monitors`.
+const SETTLE: Duration = Duration::from_secs(3);
+/// How often to look while waiting for it.
+const POLL: Duration = Duration::from_millis(50);
+
+/// The virtual monitor on Hyprland: `hyprctl output create headless NAME`,
+/// then a monitor rule for its mode and position.
+pub struct Hyprland {
+    api: ConfigApi,
+}
+
+impl Hyprland {
+    pub fn connect() -> anyhow::Result<Self> {
+        if !in_session() {
+            bail!("not running in a Hyprland session; start yuxta from a terminal inside Hyprland");
+        }
+        Ok(Self { api: config_api()? })
+    }
+
+    fn apply_rule(&self, spec: &MonitorSpec) -> anyhow::Result<()> {
+        let mode = format!("{}x{}@{}", spec.width, spec.height, spec.refresh_hz);
+        match self.api {
+            ConfigApi::Lua => {
+                let code = format!("hl.monitor({{ output = \"{}\", mode = \"{mode}\", position = \"{}\", scale = \"1\" }})", spec.name, spec.position);
+                hyprctl(&["eval", &code])?
+            }
+            ConfigApi::Keyword => hyprctl(&["keyword", "monitor", &format!("{},{mode},{},1", spec.name, spec.position)])?,
+        };
+        Ok(())
+    }
+
+    /// Waits until `done` holds for the monitor list, or gives up.
+    fn wait_for(&self, what: &str, done: impl Fn(&[Monitor]) -> bool) -> anyhow::Result<Vec<Monitor>> {
+        let start = Instant::now();
+        loop {
+            let monitors = self.monitors()?;
+            if done(&monitors) {
+                return Ok(monitors);
+            }
+            if start.elapsed() > SETTLE {
+                bail!("Hyprland did not {what} within {} s", SETTLE.as_secs());
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+impl DisplayBackend for Hyprland {
+    fn create(&self, spec: &MonitorSpec) -> anyhow::Result<Monitor> {
+        if self.monitors()?.iter().any(|m| m.name == spec.name) {
+            // Left over from a session that did not end cleanly.
+            self.remove(&spec.name)?;
+        }
+        hyprctl(&["output", "create", "headless", &spec.name])?;
+        let created = self.wait_for("create the virtual monitor", |ms| ms.iter().any(|m| m.name == spec.name));
+        let result = created.and_then(|_| self.apply_rule(spec)).and_then(|_| {
+            self.wait_for("apply the virtual monitor's mode", |ms| ms.iter().any(|m| m.name == spec.name && m.width == spec.width && m.height == spec.height))
+        });
+        match result {
+            Ok(ms) => ms.into_iter().find(|m| m.name == spec.name).context("the virtual monitor vanished"),
+            Err(e) => {
+                let _ = self.remove(&spec.name);
+                Err(e)
+            }
+        }
+    }
+
+    fn remove(&self, name: &str) -> anyhow::Result<()> {
+        if !self.monitors()?.iter().any(|m| m.name == name) {
+            return Ok(());
+        }
+        hyprctl(&["output", "remove", name])?;
+        self.wait_for("remove the virtual monitor", |ms| !ms.iter().any(|m| m.name == name))?;
+        Ok(())
+    }
+
+    fn monitors(&self) -> anyhow::Result<Vec<Monitor>> {
+        parse_monitors(&hyprctl(&["-j", "monitors", "all"])?)
+    }
+}
+
+/// `hyprctl -j monitors` as [`Monitor`]s. Sizes are in pixels of the mode.
+pub fn parse_monitors(json: &str) -> anyhow::Result<Vec<Monitor>> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(json).context("reading hyprctl's monitor list")?;
+    list.iter()
+        .map(|m| {
+            let int = |k: &str| m[k].as_i64().with_context(|| format!("monitor without {k}"));
+            Ok(Monitor {
+                name: m["name"].as_str().context("monitor without a name")?.to_string(),
+                x: int("x")? as i32,
+                y: int("y")? as i32,
+                width: int("width")? as u32,
+                height: int("height")? as u32,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,5 +159,13 @@ mod tests {
         assert_eq!(major_minor("0.57.2"), Some((0, 57)));
         assert_eq!(major_minor("v0.41.0"), Some((0, 41)));
         assert_eq!(major_minor("dirty"), None);
+    }
+
+    #[test]
+    fn monitor_list_is_read() {
+        let json = r#"[{"id":0,"name":"HDMI-A-2","x":0,"y":0,"width":1920,"height":1080,"scale":1.0},{"id":1,"name":"YUXTA","x":1920,"y":0,"width":2000,"height":1200}]"#;
+        let ms = parse_monitors(json).unwrap();
+        assert_eq!(ms[1], Monitor { name: "YUXTA".into(), x: 1920, y: 0, width: 2000, height: 1200 });
+        assert!(parse_monitors("[{\"name\":\"X\"}]").is_err());
     }
 }
