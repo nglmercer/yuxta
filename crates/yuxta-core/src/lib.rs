@@ -4,6 +4,7 @@
 //! input) is a trait, so a new compositor or encoder is a new implementation
 //! and nothing else changes.
 
+pub mod automation;
 pub mod config;
 
 pub use config::Config;
