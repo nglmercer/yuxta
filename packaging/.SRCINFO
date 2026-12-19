@@ -1,0 +1,23 @@
+pkgbase = yuxta
+	pkgdesc = Turn any device with a browser into a real extended monitor for Linux
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/yimis-source/yuxta
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	makedepends = cargo
+	makedepends = clang
+	makedepends = cmake
+	makedepends = npm
+	depends = hyprland
+	depends = ffmpeg
+	depends = libva
+	optdepends = libva-utils: VA-API checks in yuxta doctor
+	optdepends = libva-mesa-driver: hardware encoding on AMD GPUs
+	optdepends = intel-media-driver: hardware encoding on Intel GPUs
+	options = !lto
+	source = yuxta-0.1.0.tar.gz::https://github.com/yimis-source/yuxta/archive/refs/tags/v0.1.0.tar.gz
+	sha256sums = 260e4b1443febc40941be6682482b091513d41571d6e2da2b3289ce7bc678038
+
+pkgname = yuxta

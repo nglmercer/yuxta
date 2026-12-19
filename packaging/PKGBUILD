@@ -12,7 +12,7 @@ optdepends=('libva-utils: VA-API checks in yuxta doctor'
 makedepends=('cargo' 'clang' 'cmake' 'npm')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('260e4b1443febc40941be6682482b091513d41571d6e2da2b3289ce7bc678038')
 
 prepare() {
   cd "$pkgname-$pkgver"
