@@ -23,13 +23,14 @@ cargo build --release
 install -Dm755 target/release/yuxta ~/.local/bin/yuxta
 ```
 
-On Arch Linux, from the AUR:
+On Arch Linux, build the package with the PKGBUILD in this repository:
 
 ```sh
-yay -S yuxta
+git clone https://github.com/yimis-source/yuxta.git
+cd yuxta/packaging && makepkg -si
 ```
 
-or build the package yourself with `packaging/PKGBUILD` (`cd packaging && makepkg -si`).
+An AUR package is coming.
 
 ## Usage
 
