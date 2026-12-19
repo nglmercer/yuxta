@@ -18,7 +18,9 @@ use yuxta_core::{Config, DisplayBackend, EncoderBackend, MediaSink, Monitor, Tra
 use yuxta_encode::{H264, Kind, Settings};
 use yuxta_transport::Server;
 
-use crate::pipeline;
+use crate::{control, pipeline};
+mod output;
+use output::{Layout, Lease, Output};
 
 /// How long `yuxta down` waits for a running `yuxta up` to clean up: more
 /// than a desktop may take to remove the monitor (10 s), so a slow one is
@@ -45,6 +47,7 @@ const REFINE_FRAMES: u32 = 20;
 pub struct Session {
     pub pid: i32,
     pub monitor: String,
+    pub secondary: String,
     pub mode: String,
     pub video: String,
     pub url: String,
@@ -118,7 +121,7 @@ impl Session {
         let monitor = lines.next()?.to_string();
         let mut rest = || lines.next().unwrap_or_default().to_string();
         let (url, device, stats) = (rest(), rest(), rest());
-        (!monitor.is_empty()).then_some(Self { pid, monitor, url, device, stats, mode: rest(), video: rest() })
+        (!monitor.is_empty()).then_some(Self { pid, monitor, url, device, stats, mode: rest(), video: rest(), secondary: rest() })
     }
 
     /// The session on record, if its process is still alive.
@@ -137,7 +140,7 @@ impl Session {
         let tmp = dir.join("session.tmp");
         let mut file =
             std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
-        write!(file, "{}\n{}\n{}\n{}\n{}\n{}\n{}\n", self.pid, self.monitor, self.url, self.device, self.stats, self.mode, self.video)?;
+        write!(file, "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n", self.pid, self.monitor, self.url, self.device, self.stats, self.mode, self.video, self.secondary)?;
         std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
     }
 
@@ -158,23 +161,6 @@ fn alive(pid: i32) -> bool {
     // next status poll, which cannot happen while down() is waiting here.
     Pid::from_raw(pid).is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
         && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with("Z ")))
-}
-
-struct MonitorGuard<'a> {
-    display: &'a dyn DisplayBackend,
-    name: String,
-    mode: Mode,
-}
-impl Drop for MonitorGuard<'_> {
-    fn drop(&mut self) {
-        let result = match self.mode {
-            Mode::Mirror => self.display.stop_mirror(&self.name),
-            Mode::Extend => self.display.remove(&self.name),
-        };
-        if let Err(e) = result {
-            eprintln!("yuxta: cleaning up {}: {e:#}", self.name);
-        }
-    }
 }
 
 // Stop input while the compositor session is still available to release held keys.
@@ -338,6 +324,9 @@ fn run(config: &Config, start: Start, usb: bool, life: &mut Lifecycle) -> anyhow
     let _ = std::fs::remove_file(&socket_path);
     let controls = UnixDatagram::bind(socket_path)?;
     controls.set_nonblocking(true)?;
+    server.profiles(config.clone());
+    let bridge = control::Bridge::open(server.clone(), token)?;
+    let mut manual = None;
     let mut first = None;
     let profile = if let Start::Mirror(output) = start {
         Profile { mode: Mode::Mirror, output, ..Default::default() }
@@ -348,6 +337,16 @@ fn run(config: &Config, start: Start, usb: bool, life: &mut Lifecycle) -> anyhow
         loop {
             if stop.load(Ordering::Relaxed) {
                 return Ok(());
+            }
+            if let Ok(control::Request(command, stream)) = bridge.0.try_recv() {
+                match command {
+                    control::Command::Mode(target) => {
+                        let mode = if target == "mirror" { Mode::Mirror } else { Mode::Extend };
+                        manual = Some((target, stream));
+                        break Profile { mode, ..Default::default() };
+                    }
+                    _ => control::reply(stream, Err(anyhow::anyhow!("waiting for first device"))),
+                }
             }
             match events.recv_timeout(TICK) {
                 Ok(DeviceEvent::Connected { id, name }) => {
@@ -364,63 +363,61 @@ fn run(config: &Config, start: Start, usb: bool, life: &mut Lifecycle) -> anyhow
     };
     let config = profile.apply(config);
     life.context.profile.clone_from(&profile.name);
-    life.context.mode = profile.mode;
-    life.context.width = config.width;
-    life.context.height = config.height;
     let display = crate::desktop::connect()?;
-    let monitor = match profile.mode {
-        Mode::Extend => display.create(&config.monitor())?,
-        Mode::Mirror => display.mirror(profile.output.as_deref())?,
-    };
-    let _guard = MonitorGuard { display: &*display, name: monitor.name.clone(), mode: profile.mode };
-    life.context.monitor.clone_from(&monitor.name);
-    life.context.width = monitor.width;
-    life.context.height = monitor.height;
-    session.monitor.clone_from(&monitor.name);
+    let mirror = if profile.mode == Mode::Mirror { profile.output.clone() } else { None };
+    let lease = Lease::open(&*display, &config, profile.mode, mirror.as_deref(), 1, false)?;
+    session.monitor.clone_from(&lease.monitor.name);
     session.mode = profile.mode.name().into();
     session.write()?;
-    let pointer = match display.input(&monitor) {
-        Some(input) => input?,
-        None => Box::new(yuxta_input::VirtualPointer::connect(&monitor, &display.monitors()?)?),
+    let quality = Quality { fps: config.refresh_hz, scale_percent: 100, bitrate_kbps: config.bitrate_kbps };
+    let (primary, pointer) = Output::start(lease, server.output(1), &config, profile.encoder, quality)?;
+    let mut layout = Layout {
+        inputs: Arc::new(std::sync::Mutex::new(vec![pointer])),
+        outputs: vec![primary],
+        display: &*display,
+        server: &server,
+        config: &config,
+        preference: profile.encoder,
+        mirror,
     };
+    layout.update_sizes();
+    layout.describe(&mut session, life)?;
+    let inputs = layout.inputs.clone();
+    let routes = server.clone();
     let worker = std::thread::Builder::new()
         .name("yuxta-input".into())
         .spawn(move || {
-            let mut inputs = yuxta_input::Devices::new(pointer);
             for (id, event) in input {
-                if let Err(e) = inputs.send(id, event) {
-                    eprintln!("yuxta: input: {e:#}");
+                let mut inputs = inputs.lock().unwrap();
+                let route = routes.route_of(id);
+                for (i, pointer) in inputs.iter_mut().enumerate() {
+                    if (event.is_none() || route == Some(i as u8 + 1))
+                        && let Err(e) = pointer.send(id, event)
+                    {
+                        eprintln!("yuxta: input: {e:#}");
+                    }
                 }
             }
         })
         .context("starting the input thread")?;
     let _worker = InputWorker(&server, Some(worker));
-    let mut quality = Quality { fps: config.refresh_hz, scale_percent: 100, bitrate_kbps: config.bitrate_kbps };
-    let initial = settings(&monitor, quality);
-    let mut encoder = open_encoder(profile.encoder, &initial)?;
-    let mut capture = pipeline::start(&*display, &monitor, config.refresh_hz, &mut encoder, true)?;
-    server.set_size(initial.width, initial.height);
-    session.describe_video(&initial, &encoder)?;
+    if let Some((target, stream)) = manual {
+        let result = layout.switch(&target);
+        layout.describe(&mut session, life)?;
+        control::reply(stream, result);
+    }
     let mut audio = None;
     if session.url.is_empty() {
         publish(&mut session, &url)?;
     }
     life.ready = true;
     life.hooks.emit(Event::SessionUp, &life.context);
-    println!("{} {} ready: {}x{}, {:?} encoding, GPU capture: {}", session.mode, monitor.name, monitor.width, monitor.height, encoder.kind(), capture.gpu);
-    let mut last: Option<pipeline::Captured> = None;
-    let mut frame_time = Duration::from_secs(1) / quality.fps;
-    let mut next_frame = Instant::now();
-    let (mut refine_left, mut refine_at) = (0, Instant::now());
     let mut pending = None;
     let mut change_after = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         for event in first.take().into_iter().chain(events.try_iter()) {
             let was_empty = life.devices.is_empty();
             life.device(event, config.disconnect_timeout_s);
-            if was_empty && let Some(old) = last.take() {
-                let _ = capture.recycle.send(old.pixels);
-            }
             if config.audio {
                 if life.devices.is_empty() {
                     audio = None;
@@ -431,7 +428,7 @@ fn run(config: &Config, start: Start, usb: bool, life: &mut Lifecycle) -> anyhow
                     }
                 }
             }
-            capture.active.store(!life.devices.is_empty(), Ordering::Relaxed);
+
             session.device = if life.devices.is_empty() { "none".into() } else { format!("{} connected", life.devices.len()) };
             session.write()?;
         }
@@ -451,103 +448,36 @@ fn run(config: &Config, start: Start, usb: bool, life: &mut Lifecycle) -> anyhow
             life.hooks.emit(Event::Idle, &life.context);
             break;
         }
+        for control::Request(command, stream) in bridge.0.try_iter() {
+            let result = match command {
+                control::Command::Route(id, n) => layout.route(id, n),
+                control::Command::Mode(target) => {
+                    let result = layout.switch(&target);
+                    layout.describe(&mut session, life)?;
+                    result
+                }
+            };
+            if let Err(e) = &result {
+                life.warn(e);
+            }
+            control::reply(stream, result);
+        }
         pending = read_quality(&controls).or(server.take_quality()).or(pending);
-        let mut changed = false;
         if Instant::now() >= change_after
             && let Some(q) = pending.take()
-            && q != quality
+            && q != layout.outputs[0].quality
             && q.valid()
         {
             change_after = Instant::now() + Duration::from_millis(500);
-            let target = settings(&monitor, q);
-            let reconfigure = (|| -> anyhow::Result<_> {
-                let mut new = open_encoder(profile.encoder, &target)?;
-                // DMA-BUF indices belong to one encoder. Replace the surface pool with it.
-                let replacement =
-                    if capture.gpu { Some(pipeline::start(&*display, &monitor, config.refresh_hz, &mut new, q.scale_percent == 100)?) } else { None };
-                Ok((new, replacement))
-            })();
-            match reconfigure {
-                Ok((new, replacement)) => {
-                    if let Some(new_capture) = replacement {
-                        capture.active.store(false, Ordering::Relaxed);
-                        last = None;
-                        capture = new_capture;
-                        capture.active.store(server.has_client(), Ordering::Relaxed);
-                    }
-                    encoder = new;
-                    quality = q;
-                    server.set_size(target.width, target.height);
-                    session.describe_video(&target, &encoder)?;
-                    frame_time = Duration::from_secs(1) / quality.fps;
-                    next_frame = Instant::now();
-                    changed = true;
-                    println!("Stream {}x{}, {} kbit/s, target {} fps", target.width, target.height, q.bitrate_kbps, q.fps);
-                }
-                Err(e) => {
-                    eprintln!("yuxta: quality unchanged: {e:#}");
-                    life.error(&e);
-                }
+            match layout.reconfigure(q) {
+                Ok(()) => layout.describe(&mut session, life)?,
+                Err(e) => life.warn(&e.context("quality unchanged")),
             }
         }
-        if !server.has_client() {
-            refine_left = 0;
-        }
-        // Delay reading so the capture thread retains a frame even on a static desktop.
-        if Instant::now() < next_frame {
-            std::thread::sleep(next_frame.saturating_duration_since(Instant::now()).min(TICK));
-            continue;
-        }
-        let wait = if refine_left > 0 { refine_at.saturating_duration_since(Instant::now()).min(TICK) } else { TICK };
-        let frame = match capture.frames.recv_timeout(wait) {
-            Ok(frame) => Some(frame?),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => bail!("the capture thread stopped"),
-        };
-        let wants_key = server.has_client() && (server.take_keyframe_request() || changed);
-        if wants_key {
-            encoder.request_keyframe();
-        }
-        match frame {
-            Some(frame) => {
-                let started = Instant::now();
-                if server.has_client()
-                    && let Some(packet) = frame.encode(&mut encoder)?
-                {
-                    server.send_video(&packet);
-                    next_frame = started + frame_time;
-                    if packet.keyframe || encoder.changed_a_lot() {
-                        (refine_left, refine_at) = (REFINE_FRAMES, Instant::now() + REFINE_AFTER);
-                    } else {
-                        refine_at = refine_at.max(Instant::now() + REFINE_AFTER);
-                    }
-                }
-                if let Some(old) = last.replace(frame) {
-                    let _ = capture.recycle.send(old.pixels);
-                }
-            }
-            // A still monitor sends nothing new: answer a keyframe request with the last frame.
-            None if wants_key => {
-                if let Some(frame) = last.as_mut() {
-                    frame.presented_us = yuxta_core::now_us();
-                    if let Some(packet) = frame.encode(&mut encoder)? {
-                        server.send_video(&packet);
-                        (refine_left, refine_at) = (REFINE_FRAMES, Instant::now() + REFINE_AFTER);
-                    }
-                }
-            }
-            None if refine_left > 0 && Instant::now() >= refine_at && server.has_client() => {
-                if let Some(frame) = last.as_mut() {
-                    frame.presented_us = yuxta_core::now_us();
-                    if let Some(mut packet) = frame.encode(&mut encoder)? {
-                        packet.refine = true;
-                        server.send_video(&packet);
-                        refine_left = if packet.keyframe { REFINE_FRAMES } else { refine_left - 1 };
-                    }
-                }
-                refine_at = Instant::now() + frame_time;
-            }
-            None => {}
+        // Neither a still nor a low-fps monitor should block its sibling.
+        let budget = if layout.outputs.len() == 1 { TICK } else { Duration::from_millis(2) };
+        for output in &mut layout.outputs {
+            output.tick(budget)?;
         }
     }
     Ok(())
@@ -574,7 +504,7 @@ fn emit(text: &str) {
 
 /// Stops a running `yuxta up`, then makes sure no virtual monitor is left.
 pub fn down(config: &Config) -> anyhow::Result<()> {
-    let monitor = match Session::current()? {
+    let (monitor, secondary) = match Session::current()? {
         Some(s) => {
             let pid = Pid::from_raw(s.pid).context("bad pid in the session file")?;
             rustix::process::kill_process(pid, Signal::TERM).context("stopping yuxta")?;
@@ -598,7 +528,7 @@ pub fn down(config: &Config) -> anyhow::Result<()> {
                 Session::clear();
                 return Ok(());
             }
-            s.monitor
+            (s.monitor, s.secondary)
         }
         None => {
             if let Ok(text) = std::fs::read_to_string(path()?)
@@ -608,13 +538,17 @@ pub fn down(config: &Config) -> anyhow::Result<()> {
                     Session::clear();
                     return Ok(());
                 }
-                s.monitor
+                (s.monitor, s.secondary)
             } else {
-                config.monitor_name.clone()
+                (config.monitor_name.clone(), String::new())
             }
         }
     };
-    crate::desktop::connect()?.remove(&monitor)?;
+    let display = crate::desktop::connect()?;
+    if !secondary.is_empty() {
+        display.remove(&secondary)?;
+    }
+    display.remove(&monitor)?;
     Session::clear();
     println!("No virtual monitor {monitor} left.");
     Ok(())
@@ -639,6 +573,9 @@ pub fn status() -> anyhow::Result<()> {
     } else {
         format!("Running: pid {}, {} {}.\n", s.pid, s.mode, s.monitor)
     };
+    if !s.secondary.is_empty() {
+        text += &format!("Second output: {}.\n", s.secondary);
+    }
     if s.url.starts_with("https://127.0.0.1:") {
         text += "Transport: USB (adb reverse).\n";
     }
@@ -665,6 +602,8 @@ mod tests {
         assert_eq!(Session::parse("123\nYUXTA\n"), Some(Session { pid: 123, monitor: "YUXTA".into(), ..Default::default() }));
         let full = Session::parse("7\nYUXTA\nhttps://h/?t=x\nconnected\nrtt 9 ms\n").unwrap();
         assert_eq!((full.url.as_str(), full.device.as_str(), full.stats.as_str()), ("https://h/?t=x", "connected", "rtt 9 ms"));
+        let dual = Session::parse("8\nHEADLESS-2\nurl\nnone\n\nextend2\nvideo\nHEADLESS-3\n").unwrap();
+        assert_eq!((dual.mode.as_str(), dual.secondary.as_str()), ("extend2", "HEADLESS-3"));
         assert_eq!(Session::parse("abc\nYUXTA\n"), None);
         assert_eq!(Session::parse("123\n"), None);
     }

@@ -1,3 +1,4 @@
+mod control;
 mod desktop;
 mod doctor;
 mod gui;

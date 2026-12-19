@@ -1,4 +1,4 @@
-//! A profile selects one shared output. Only trusted local config supplies commands.
+//! Profiles select initial settings and preferred viewer routes. Only trusted local config supplies commands.
 use crate::Config;
 use serde::Deserialize;
 use std::process::Command;
@@ -36,6 +36,7 @@ pub struct Profile {
     pub name: String,
     pub device: String,
     pub mode: Mode,
+    /// A mirror connector name or the preferred extension ("1" or "2").
     pub output: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
