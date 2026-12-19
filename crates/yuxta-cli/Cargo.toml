@@ -18,6 +18,9 @@ rustix = { version = "1.1.6", features = ["process", "param", "time"] }
 signal-hook = "0.4.6"
 yuxta-core.workspace = true
 yuxta-hyprland.workspace = true
+yuxta-sway.workspace = true
+yuxta-kde.workspace = true
+yuxta-gnome.workspace = true
 yuxta-capture.workspace = true
 yuxta-encode.workspace = true
 yuxta-transport.workspace = true

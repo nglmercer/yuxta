@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Yuxta
+Comment=Extended monitor on any device with a browser
+Exec=/usr/bin/yuxta
+NoDisplay=true
+X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1;org_kde_kwin_fake_input;

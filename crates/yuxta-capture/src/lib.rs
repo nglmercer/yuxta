@@ -6,6 +6,10 @@
 //! ([`Screencopy::use_gpu`]), where the compositor copies on the GPU and no
 //! pixel reaches the CPU, or into shared memory, the fallback.
 
+pub mod pipewire;
+
+pub use pipewire::PipeWireCapture;
+
 use std::fs::File;
 use std::os::fd::{AsFd as _, OwnedFd};
 

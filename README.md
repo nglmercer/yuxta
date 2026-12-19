@@ -4,11 +4,12 @@
 
 Yuxta turns any device with a browser (a tablet, a phone, another computer) into a real extended monitor for a Linux PC. Run one command on the PC, open the link or scan the QR code on the device, and you see and control the virtual monitor by touch. Nothing is installed on the device.
 
-> **Status: 0.1.0, the first release.** Hyprland only. Every command works, and it has been used on a real tablet; see [Performance](#performance) for what was measured.
+> **Status: 0.2.0.** Hyprland, Sway, KDE Plasma and GNOME, on Wayland. Every command works on Hyprland and has been used on a real tablet; see [Desktops](#desktops) for how each one was tested, and [Performance](#performance) for what was measured.
 
-## Requirements (0.1)
+## Requirements
 
-- Linux with **Hyprland** (Wayland). Sway, X11, KDE Plasma and GNOME are planned.
+- Linux on Wayland with **Hyprland**, **Sway**, **KDE Plasma 6** or **GNOME**. yuxta finds which one it runs in by itself.
+- PipeWire, on KDE Plasma and GNOME.
 - FFmpeg (for VA-API and libx264 encoding).
 - A GPU with VA-API H.264 encoding (AMD or Intel). Software encoding is the fallback.
 - The PC and the device on the same local network.
@@ -102,9 +103,22 @@ Measured with a terminal full of small text at 2000x1200 and 20 Mbit/s, comparin
 
 On a real tablet over Wi-Fi, `yuxta status` reported, over 36 frames: captured to drawn 47.8 ms p50 and 132.2 ms p95, captured to arrived 26.6 ms p50, and a 14.0 ms network round trip. 36 frames is a short sample, so treat the p95 as rough. To measure it on yours: run `yuxta up`, open the address on the tablet, move something on the virtual monitor, and run `yuxta status`. If the device cannot keep up, it skips to the next keyframe instead of falling further behind.
 
+## Desktops
+
+| Desktop | Virtual monitor | Capture | Touch | Tested |
+|---|---|---|---|---|
+| Hyprland | `hyprctl output create headless` | wlr-screencopy, on the GPU | wlr-virtual-pointer | On a real tablet |
+| Sway | `swaymsg create_output` (named `HEADLESS-N`) | wlr-screencopy, on the GPU | wlr-virtual-pointer | Unit tests only: no Sway on the test machine |
+| KDE Plasma 6 | KWin's `zkde_screencast` virtual output | PipeWire, through memory | KWin fake input | In a nested KWin 6.8: monitor, 60 fps capture, touch and Chrome showing the stream (20 ms p50) |
+| GNOME | Mutter's `RecordVirtual` over D-Bus | PipeWire, through memory | Mutter remote desktop | Not run yet: no GNOME on the test machine. Reports welcome |
+
+On KDE Plasma, KWin lets only programs named in a desktop file use the virtual monitor and input. The package installs `/usr/share/applications/yuxta.desktop` for `/usr/bin/yuxta`. A copy built from source writes `~/.local/share/applications/yuxta.desktop` for its own path on its first run; if KWin still refuses, log out and back in once. On KDE Plasma and GNOME the desktop lays the monitor out itself, so `position` is ignored: move it in the display settings.
+
+X11 is not supported. X11 cannot add a monitor without help from the graphics driver, so there is no general way to do it.
+
 ## Known limitations
 
-- Only Hyprland in 0.1.
+- On KDE Plasma and GNOME frames go through memory, not straight from the GPU as on Hyprland and Sway, which costs more CPU.
 - On Hyprland, a drag on the tablet does not move tiled windows: Hyprland moves them with Super and drag, and the tablet has no Super key yet.
 - No pen pressure, audio, USB connection or shared clipboard yet (planned for 0.4).
 - Only one tablet has been measured so far; figures from other devices are welcome in an issue.

@@ -7,9 +7,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use yuxta_core::{Config, DisplayBackend};
+use yuxta_core::Config;
 use yuxta_encode::{H264, Kind, Settings};
-use yuxta_hyprland::Hyprland;
 
 use crate::pipeline;
 
@@ -27,7 +26,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 }
 
 pub fn record(config: &Config, file: &Path, seconds: u64, software: bool, memory: bool) -> anyhow::Result<()> {
-    let display = Hyprland::connect()?;
+    let display = crate::desktop::connect()?;
     let monitor = display.create(&config.monitor())?;
     let result = (|| {
         let settings = Settings {
@@ -38,7 +37,7 @@ pub fn record(config: &Config, file: &Path, seconds: u64, software: bool, memory
             device: yuxta_encode::DEFAULT_DEVICE.into(),
         };
         let mut encoder = if software { H264::open(Kind::X264, &settings)? } else { H264::open_best(&settings)? };
-        let capture = pipeline::start(&monitor.name, &mut encoder, !memory)?;
+        let capture = pipeline::start(&*display, &monitor, config.refresh_hz, &mut encoder, !memory)?;
         capture.active.store(true, std::sync::atomic::Ordering::Relaxed);
         println!(
             "Recording {} ({}x{}) with {:?}, {}, for {seconds} s into {}.",

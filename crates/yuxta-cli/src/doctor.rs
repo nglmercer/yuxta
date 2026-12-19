@@ -8,6 +8,8 @@ use std::process::{Command, ExitCode};
 use yuxta_core::Config;
 use yuxta_hyprland::ConfigApi;
 
+use crate::desktop::Desktop;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status {
     Ok,
@@ -42,7 +44,8 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let checks = [hyprland(), wayland(), vaapi(), firewall(config.port, local_address()), port(config.port), lan_address()];
+    let desktop = crate::desktop::detect();
+    let checks = [desktop_checks(desktop), wayland(desktop), vaapi(), firewall(config.port, local_address()), port(config.port), lan_address()];
     let checks: Vec<Check> = checks.into_iter().flatten().collect();
     let width = checks.iter().map(|c| c.name.len()).max().unwrap_or(0);
     for c in &checks {
@@ -67,14 +70,32 @@ pub fn run() -> ExitCode {
     if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-fn hyprland() -> Vec<Check> {
-    if !yuxta_hyprland::in_session() {
-        return vec![fail(
-            "Hyprland",
-            "not running in a Hyprland session",
-            "start yuxta from a terminal inside Hyprland; other compositors come in later versions",
-        )];
+fn desktop_checks(desktop: Option<Desktop>) -> Vec<Check> {
+    if std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "x11") {
+        return vec![fail("Desktop", "an X11 session", format!("yuxta needs Wayland: log in to {}", crate::desktop::SUPPORTED))];
     }
+    match desktop {
+        Some(Desktop::Hyprland) => hyprland(),
+        Some(Desktop::Sway) => vec![match yuxta_sway::version() {
+            Ok(v) => ok("Sway", v),
+            Err(e) => fail("Sway", format!("{e:#}"), "check that swaymsg works: `swaymsg -t get_version`"),
+        }],
+        Some(d @ (Desktop::Kde | Desktop::Gnome)) => vec![ok("Desktop", d.name()), pipewire()],
+        None => vec![fail("Desktop", "no supported desktop found", format!("start yuxta from a terminal inside {}", crate::desktop::SUPPORTED))],
+    }
+}
+
+/// KDE Plasma and GNOME hand frames out through PipeWire.
+fn pipewire() -> Check {
+    let socket = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("pipewire-0"));
+    if socket.is_some_and(|s| s.exists()) {
+        ok("PipeWire", "running")
+    } else {
+        fail("PipeWire", "not running", "start it: `systemctl --user enable --now pipewire`")
+    }
+}
+
+fn hyprland() -> Vec<Check> {
     let version = match yuxta_hyprland::version() {
         Ok(v) => v,
         Err(e) => return vec![fail("Hyprland", format!("{e:#}"), "check that hyprctl works: `hyprctl version`")],
@@ -99,11 +120,18 @@ fn hyprland() -> Vec<Check> {
 /// Oldest Hyprland yuxta has been tested on; older ones may work.
 const TESTED_HYPRLAND: (u32, u32) = (0, 57);
 
-/// What yuxta asks of the compositor: capture of one output and a pointer
-/// tied to one output.
+/// What yuxta asks of a wlroots-style compositor: capture of one output and
+/// a pointer tied to one output.
 const PROTOCOLS: [(&str, &str, &str); 2] = [
     ("Screen capture", "zwlr_screencopy_manager_v1", "it captures the virtual monitor"),
     ("Virtual pointer", "zwlr_virtual_pointer_manager_v1", "it drives touch on the virtual monitor"),
+];
+
+/// What yuxta asks of KWin: the virtual monitor with its stream, and input.
+/// KWin hides both from programs without a desktop file that lists them.
+const KWIN_PROTOCOLS: [(&str, &str, &str); 2] = [
+    ("Virtual monitor", "zkde_screencast_unstable_v1", "it makes and streams the virtual monitor"),
+    ("Touch input", "org_kde_kwin_fake_input", "it drives touch on the virtual monitor"),
 ];
 
 struct Registry;
@@ -120,19 +148,25 @@ impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry,
     }
 }
 
-fn wayland() -> Vec<Check> {
+fn wayland(desktop: Option<Desktop>) -> Vec<Check> {
+    let (protocols, fix) = match desktop {
+        Some(Desktop::Kde) => (&KWIN_PROTOCOLS, "run `yuxta up` once so it writes its desktop file, then log out and back in"),
+        Some(Desktop::Gnome) => return Vec::new(),
+        Some(d) => (&PROTOCOLS, if d == Desktop::Sway { "update Sway" } else { "update Hyprland" }),
+        None => (&PROTOCOLS, "use a supported desktop"),
+    };
     let globals = wayland_client::Connection::connect_to_env()
         .map_err(anyhow::Error::from)
         .and_then(|c| Ok(wayland_client::globals::registry_queue_init::<Registry>(&c)?.0.contents().clone_list()));
     let globals = match globals {
         Ok(g) => g,
-        Err(e) => return vec![fail("Wayland", format!("cannot connect ({e})"), "run yuxta inside your Hyprland session")],
+        Err(e) => return vec![fail("Wayland", format!("cannot connect ({e})"), "run yuxta inside your Wayland session")],
     };
-    PROTOCOLS
+    protocols
         .iter()
         .map(|(name, interface, why)| match globals.iter().find(|g| g.interface == *interface) {
             Some(g) => ok(name, format!("{interface} version {}", g.version)),
-            None => fail(name, format!("the compositor does not offer {interface}"), format!("yuxta needs it, {why}: update Hyprland")),
+            None => fail(name, format!("the compositor does not offer {interface}"), format!("yuxta needs it, {why}: {fix}")),
         })
         .collect()
 }

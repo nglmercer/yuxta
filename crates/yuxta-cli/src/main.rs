@@ -1,3 +1,4 @@
+mod desktop;
 mod doctor;
 mod pipeline;
 mod record;

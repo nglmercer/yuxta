@@ -1,0 +1,12 @@
+[package]
+name = "yuxta-gnome"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+yuxta-core.workspace = true
+anyhow = "1.0.105"
+zbus = "5.19.0"

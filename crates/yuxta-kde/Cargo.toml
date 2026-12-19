@@ -1,0 +1,16 @@
+[package]
+name = "yuxta-kde"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+yuxta-core.workspace = true
+anyhow = "1.0.105"
+wayland-client = "0.31.15"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+
+[dev-dependencies]
+yuxta-capture.workspace = true

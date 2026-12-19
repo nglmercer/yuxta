@@ -2,7 +2,21 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.2.0 - 2026-12-19
+
+Every major Wayland desktop: Hyprland, Sway, KDE Plasma and GNOME.
+
+### Added
+
+- Sway: the virtual monitor through `swaymsg create_output`, laid out by the same `position` words as on Hyprland. Capture and touch use the wlr protocols, as on Hyprland. Covered by unit tests; not yet run on a real Sway.
+- KDE Plasma 6: KWin makes the virtual monitor (`zkde_screencast_unstable_v1`) and streams it over PipeWire, and touch goes through KWin's fake input. KWin only lets programs named in a desktop file do this, so the package installs one and a build from source writes its own on first run. Tested in a nested KWin 6.8: the monitor appears at the requested size, frames arrive at 60 fps, touch moves the pointer, Chrome shows the stream at 20.1 ms p50 / 23.3 ms p95 from capture to drawn, and nothing is left behind on exit.
+- GNOME: Mutter makes the virtual monitor (`RecordVirtual`) and takes touch through its remote desktop API over D-Bus, with no dialog, as gnome-remote-desktop does. Not yet run on a real GNOME.
+- Capture from a PipeWire stream, for desktops without wlr-screencopy.
+- yuxta finds the desktop it runs in by itself, and `yuxta doctor` checks what that desktop needs (PipeWire, KWin's interfaces). An X11 session gets a clear message: X11 is not supported.
+
+### Changed
+
+- The package depends on `libpipewire` instead of `hyprland`; the desktops are optional dependencies.
 
 ### Fixed
 

@@ -4,7 +4,8 @@
 //!
 //! With VA-API the compositor copies frames straight into the encoder's GPU
 //! surfaces and no pixel passes through the CPU; otherwise frames come
-//! through shared memory.
+//! through shared memory. On KDE Plasma and GNOME frames come from the
+//! desktop's PipeWire stream, through memory.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -12,8 +13,8 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 
 use anyhow::Context as _;
-use yuxta_capture::Screencopy;
-use yuxta_core::{CaptureBackend, EncoderBackend, Frame, Packet, PixelFormat};
+use yuxta_capture::{PipeWireCapture, Screencopy};
+use yuxta_core::{CaptureBackend, DisplayBackend, EncoderBackend, Frame, Monitor, Packet, PixelFormat};
 use yuxta_encode::{H264, Kind};
 
 /// Where a captured frame's pixels are.
@@ -70,6 +71,22 @@ pub struct Capture {
     _thread: JoinHandle<()>,
 }
 
+/// Where frames come from. One lives per session, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
+enum Source {
+    Screencopy(Screencopy),
+    PipeWire(PipeWireCapture),
+}
+
+impl Source {
+    fn capture(&mut self) -> &mut dyn CaptureBackend {
+        match self {
+            Self::Screencopy(s) => s,
+            Self::PipeWire(p) => p,
+        }
+    }
+}
+
 /// Has the compositor copy into `encoder`'s GPU surfaces.
 fn gpu_path(screencopy: &mut Screencopy, encoder: &mut H264) -> anyhow::Result<()> {
     let (fourcc, width, height) = screencopy.gpu_format()?;
@@ -80,13 +97,17 @@ fn gpu_path(screencopy: &mut Screencopy, encoder: &mut H264) -> anyhow::Result<(
     screencopy.use_gpu(surfaces)
 }
 
-pub fn start(output: &str, encoder: &mut H264, allow_gpu: bool) -> anyhow::Result<Capture> {
-    let mut screencopy = Screencopy::connect(output)?;
-    let gpu = allow_gpu
-        && encoder.kind() == Kind::Vaapi
-        && gpu_path(&mut screencopy, encoder)
-            .inspect_err(|e| eprintln!("yuxta: GPU capture is not available ({e:#}); frames go through memory instead"))
-            .is_ok();
+pub fn start(display: &dyn DisplayBackend, monitor: &Monitor, fps: u32, encoder: &mut H264, allow_gpu: bool) -> anyhow::Result<Capture> {
+    let mut source = match display.pipewire_node() {
+        Some(node) => Source::PipeWire(PipeWireCapture::connect(node, monitor.width, monitor.height, fps)?),
+        None => Source::Screencopy(Screencopy::connect(&monitor.name)?),
+    };
+    let gpu = match &mut source {
+        Source::Screencopy(screencopy) if allow_gpu && encoder.kind() == Kind::Vaapi => {
+            gpu_path(screencopy, encoder).inspect_err(|e| eprintln!("yuxta: GPU capture is not available ({e:#}); frames go through memory instead")).is_ok()
+        }
+        _ => false,
+    };
     let (tx, frames) = sync_channel(QUEUE);
     let (recycle, spare) = sync_channel::<Pixels>(BUFFERS);
     for i in 0..BUFFERS {
@@ -99,20 +120,21 @@ pub fn start(output: &str, encoder: &mut H264, allow_gpu: bool) -> anyhow::Resul
     let active_own = Arc::clone(&active);
     let thread = std::thread::Builder::new()
         .name("yuxta-capture".into())
-        .spawn(move || run(&mut screencopy, &tx, &spare, &recycle_own, &dropped_count, &active_own))
+        .spawn(move || run(&mut source, &tx, &spare, &recycle_own, &dropped_count, &active_own))
         .context("starting the capture thread")?;
     Ok(Capture { frames, recycle, dropped, active, gpu, _thread: thread })
 }
 
-fn capture(screencopy: &mut Screencopy, pixels: Pixels) -> anyhow::Result<Captured> {
+fn capture(source: &mut Source, pixels: Pixels) -> anyhow::Result<Captured> {
     match pixels {
         Pixels::Gpu(index) => {
+            let Source::Screencopy(screencopy) = source else { anyhow::bail!("GPU frames need screencopy") };
             let presented_us = screencopy.next_gpu_frame(index)?;
             Ok(Captured { pixels: Pixels::Gpu(index), width: 0, height: 0, stride: 0, format: PixelFormat::Xrgb8888, presented_us })
         }
         Pixels::Memory(mut data) => {
             let mut info = None;
-            screencopy.next_frame(&mut |f| {
+            source.capture().next_frame(&mut |f| {
                 data.clear();
                 data.extend_from_slice(&f.data[..f.stride as usize * f.height as usize]);
                 info = Some((f.width, f.height, f.stride, f.format, f.presented_us));
@@ -125,7 +147,7 @@ fn capture(screencopy: &mut Screencopy, pixels: Pixels) -> anyhow::Result<Captur
 }
 
 fn run(
-    screencopy: &mut Screencopy,
+    source: &mut Source,
     tx: &SyncSender<anyhow::Result<Captured>>,
     spare: &Receiver<Pixels>,
     recycle: &SyncSender<Pixels>,
@@ -140,10 +162,12 @@ fn run(
                 }
                 std::thread::sleep(PAUSED_POLL);
             }
-            screencopy.refresh();
+            if let Source::Screencopy(screencopy) = source {
+                screencopy.refresh();
+            }
         }
         let Ok(pixels) = spare.recv() else { return };
-        let item = capture(screencopy, pixels);
+        let item = capture(source, pixels);
         let failed = item.is_err();
         match tx.try_send(item) {
             Ok(()) => {}

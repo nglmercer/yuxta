@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/yimis-source/yuxta"
@@ -16,6 +16,9 @@ yuxta-encode = { path = "crates/yuxta-encode" }
 yuxta-transport = { path = "crates/yuxta-transport" }
 yuxta-input = { path = "crates/yuxta-input" }
 yuxta-hyprland = { path = "crates/yuxta-hyprland" }
+yuxta-sway = { path = "crates/yuxta-sway" }
+yuxta-kde = { path = "crates/yuxta-kde" }
+yuxta-gnome = { path = "crates/yuxta-gnome" }
 
 [profile.release]
 lto = "thin"

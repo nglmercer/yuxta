@@ -11,9 +11,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use rustix::process::{Pid, Signal};
-use yuxta_core::{Config, DisplayBackend, EncoderBackend, InputBackend, Transport};
+use yuxta_core::{Config, DisplayBackend, EncoderBackend, Transport};
 use yuxta_encode::{H264, Settings};
-use yuxta_hyprland::Hyprland;
 use yuxta_transport::Server;
 
 use crate::pipeline;
@@ -100,7 +99,7 @@ impl Drop for MonitorGuard<'_> {
         match self.display.remove(&self.name) {
             Ok(()) => println!("Removed the virtual monitor {}.", self.name),
             Err(e) => {
-                eprintln!("yuxta: could not remove the virtual monitor {}: {e:#}\n       remove it by hand: hyprctl output remove {}", self.name, self.name)
+                eprintln!("yuxta: could not remove the virtual monitor {}: {e:#}\n       run `yuxta down` to try again", self.name)
             }
         }
         Session::clear();
@@ -123,13 +122,16 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     };
     let token = yuxta_transport::new_token()?;
     let tls = yuxta_transport::cert::server_config(ip)?;
-    let display = Hyprland::connect()?;
+    let display = crate::desktop::connect()?;
     let monitor = display.create(&config.monitor())?;
-    let _guard = MonitorGuard { display: &display, name: monitor.name.clone() };
+    let _guard = MonitorGuard { display: &*display, name: monitor.name.clone() };
     let mut session = Session { pid: std::process::id() as i32, monitor: monitor.name.clone(), device: "none".into(), ..Default::default() };
     session.write()?;
     let (server, input) = Server::start(SocketAddr::new(ip, config.port), token.clone(), tls, (monitor.width, monitor.height))?;
-    let mut pointer = yuxta_input::VirtualPointer::connect(&monitor, &display.monitors()?)?;
+    let mut pointer = match display.input(&monitor) {
+        Some(input) => input?,
+        None => Box::new(yuxta_input::VirtualPointer::connect(&monitor, &display.monitors()?)?),
+    };
     std::thread::Builder::new()
         .name("yuxta-input".into())
         .spawn(move || {
@@ -149,7 +151,7 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
         device: yuxta_encode::DEFAULT_DEVICE.into(),
     };
     let mut encoder = H264::open_best(&settings)?;
-    let capture = pipeline::start(&monitor.name, &mut encoder, true)?;
+    let capture = pipeline::start(&*display, &monitor, config.refresh_hz, &mut encoder, true)?;
     let url = format!("https://{}/?t={token}", server.addr);
     session.url.clone_from(&url);
     session.write()?;
@@ -294,7 +296,7 @@ pub fn down(config: &Config) -> anyhow::Result<()> {
         }
         None => config.monitor_name.clone(),
     };
-    Hyprland::connect()?.remove(&monitor)?;
+    crate::desktop::connect()?.remove(&monitor)?;
     Session::clear();
     println!("No virtual monitor {monitor} left.");
     Ok(())

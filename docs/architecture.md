@@ -14,15 +14,22 @@ Transport       to the browser
 InputBackend    touch from the browser, mapped to the virtual monitor only
 ```
 
-| Crate | Role | In 0.1 |
+| Crate | Role | State |
 |---|---|---|
 | `yuxta-core` | Shared types, the traits and the configuration | Done |
 | `yuxta-hyprland` | `DisplayBackend` for Hyprland through `hyprctl` | Creates, lays out and removes the monitor |
-| `yuxta-capture` | `CaptureBackend` through wlr-screencopy (shared memory) | Done; measured 59.5 fps at 2000x1200 on Hyprland 0.57 |
+| `yuxta-sway` | `DisplayBackend` for Sway through `swaymsg` | Creates, lays out and removes the monitor |
+| `yuxta-kde` | `DisplayBackend` and `InputBackend` for KDE Plasma: KWin's `zkde_screencast` virtual output and fake input | Tested in a nested KWin 6.8 |
+| `yuxta-gnome` | `DisplayBackend` and `InputBackend` for GNOME: Mutter's ScreenCast and RemoteDesktop over D-Bus | Not run yet |
+| `yuxta-capture` | `CaptureBackend` through wlr-screencopy (GPU or shared memory), or a PipeWire stream on KDE Plasma and GNOME | Done; measured 59.5 fps at 2000x1200 on Hyprland 0.57 and 60 fps on KWin |
 | `yuxta-encode` | `EncoderBackend`: `h264_vaapi`, `libx264` fallback | Done |
 | `yuxta-transport` | HTTPS, the web client and one WebSocket for video and touch | Done |
-| `yuxta-input` | `InputBackend` through wlr-virtual-pointer | Done |
-| `yuxta-cli` | The `yuxta` command | `doctor`, `up`, `down` |
+| `yuxta-input` | `InputBackend` through wlr-virtual-pointer (Hyprland, Sway) | Done |
+| `yuxta-cli` | The `yuxta` command; picks the desktop from the environment (`desktop.rs`) | Done |
+
+## Desktops without the wlr protocols
+
+KDE Plasma and GNOME offer neither wlr-screencopy nor wlr-virtual-pointer. Their `DisplayBackend` answers two more questions: `pipewire_node()`, the PipeWire node that streams the monitor it made, which the pipeline then captures instead of using screencopy, and `input()`, the touch backend that goes with it. Both monitors live as long as yuxta's connection to the compositor, so a crash leaves nothing behind.
 
 ## Hyprland config APIs
 

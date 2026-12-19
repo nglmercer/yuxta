@@ -38,6 +38,16 @@ pub trait DisplayBackend {
     fn remove(&self, name: &str) -> anyhow::Result<()>;
     /// Every monitor, virtual ones included.
     fn monitors(&self) -> anyhow::Result<Vec<Monitor>>;
+    /// The PipeWire node streaming the monitor just created, on desktops that
+    /// hand frames out that way (KDE Plasma, GNOME). `None`: wlr-screencopy.
+    fn pipewire_node(&self) -> Option<u32> {
+        None
+    }
+    /// Touch input on `monitor`, for desktops without wlr-virtual-pointer.
+    /// `None`: use wlr-virtual-pointer.
+    fn input(&self, _monitor: &Monitor) -> Option<anyhow::Result<Box<dyn InputBackend + Send>>> {
+        None
+    }
 }
 
 /// Pixel layout of a captured frame, named as Wayland names them
