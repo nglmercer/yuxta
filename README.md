@@ -4,7 +4,7 @@
 
 Yuxta turns any device with a browser (a tablet, a phone, another computer) into a real extended monitor for a Linux PC. Run one command on the PC, open the link or scan the QR code on the device, and you see and control the virtual monitor by touch. Nothing is installed on the device.
 
-> **Status: early development.** Version 0.1 is being built milestone by milestone. Every command works. Latency has been measured on the PC, not yet on a tablet.
+> **Status: 0.1.0, the first release.** Hyprland only. Every command works, and it has been used on a real tablet; see [Performance](#performance) for what was measured.
 
 ## Requirements (0.1)
 
@@ -68,7 +68,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ## Performance
 
-Measured, not estimated, on one machine: AMD Ryzen with Radeon Vega (Renoir) graphics, Mesa 26.3 VA-API, Hyprland 0.57, a 2000x1200 virtual monitor at 60 Hz, 20 Mbit/s, with a terminal printing the time every 10 ms so every frame changes. The device was Google Chrome on the same PC, without a window and decoding in software, reached over the local address; no tablet has been measured yet.
+Measured, not estimated, on one machine: AMD Ryzen with Radeon Vega (Renoir) graphics, Mesa 26.3 VA-API, Hyprland 0.57, a 2000x1200 virtual monitor at 60 Hz, 20 Mbit/s, with a terminal printing the time every 10 ms so every frame changes. The device was Google Chrome on the same PC, without a window and decoding in software, reached over the local address. A real tablet is measured further down.
 
 With VA-API, frames never pass through the CPU: Hyprland copies each one into a GPU surface the encoder made, the GPU's video processor converts its colors, and the encoder reads it from there. Where that is not possible, frames go through memory instead, as the first table row shows.
 
@@ -91,14 +91,16 @@ The GPU reading is coarse: this desktop alone keeps it 56 % busy with the same t
 
 How it is measured: the device keeps its clock in step with the server's over the WebSocket, and for every frame takes the time it was drawn minus the time Hyprland presented that frame on the virtual monitor. It sends the median and 95th percentile every 5 s, and `yuxta status` shows the latest. This leaves out the time before Hyprland presents the frame and the time the device's own screen takes to show it.
 
-Here about half the time went to software decoding in the browser. A tablet that decodes H.264 in hardware should land well below the 80 ms target, but that is not measured yet. To measure it on yours: run `yuxta up`, open the address on the tablet, move something on the virtual monitor, and run `yuxta status`. If the device cannot keep up, it skips to the next keyframe instead of falling further behind.
+Here about half the time went to software decoding in the browser.
+
+On a real tablet over Wi-Fi, `yuxta status` reported, over 36 frames: captured to drawn 47.8 ms p50 and 132.2 ms p95, captured to arrived 26.6 ms p50, and a 14.0 ms network round trip. 36 frames is a short sample, so treat the p95 as rough. To measure it on yours: run `yuxta up`, open the address on the tablet, move something on the virtual monitor, and run `yuxta status`. If the device cannot keep up, it skips to the next keyframe instead of falling further behind.
 
 ## Known limitations
 
 - Only Hyprland in 0.1.
 - On Hyprland, a drag on the tablet does not move tiled windows: Hyprland moves them with Super and drag, and the tablet has no Super key yet.
 - No pen pressure, audio, USB connection or shared clipboard yet (planned for 0.4).
-- Latency, CPU and GPU figures will be published here once they are measured on real hardware. None are claimed before that.
+- Only one tablet has been measured so far; figures from other devices are welcome in an issue.
 
 ## Documentation
 
