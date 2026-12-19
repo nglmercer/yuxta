@@ -22,6 +22,14 @@ use crate::pipeline;
 const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How often `yuxta up` checks whether it was asked to stop.
 const TICK: Duration = Duration::from_millis(100);
+/// How long the monitor stays still before its last picture is sharpened.
+const REFINE_AFTER: Duration = Duration::from_millis(50);
+/// Times the last picture is encoded again once the monitor is still: each
+/// pass spends a frame's bits on what the previous one got wrong. Measured
+/// on a terminal screenshot at 2000x1200 and 20 Mbit/s, a keyframe of a
+/// still monitor came out at 30.6 dB and reached 43.8 dB after 20 passes,
+/// with little left to gain beyond that.
+const REFINE_FRAMES: u32 = 20;
 
 /// What `yuxta up` publishes for `yuxta down`, `pair` and `status`. The
 /// address holds the session token, so the file is readable only by you.
@@ -162,6 +170,8 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     let mut last: Option<pipeline::Captured> = None;
     let mut alone_since: Option<Instant> = None;
     let mut connected = false;
+    let frame_time = Duration::from_secs(1) / config.refresh_hz.max(1);
+    let (mut refine_left, mut refine_at) = (0, Instant::now());
     while !stop.load(Ordering::Relaxed) {
         match (server.has_client(), connected) {
             (true, false) => {
@@ -194,7 +204,8 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
             println!("No device for {} s: stopping.", config.disconnect_timeout_s);
             break;
         }
-        let frame = match capture.frames.recv_timeout(TICK) {
+        let wait = if refine_left > 0 { refine_at.saturating_duration_since(Instant::now()).min(TICK) } else { TICK };
+        let frame = match capture.frames.recv_timeout(wait) {
             Ok(frame) => Some(frame?),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => bail!("the capture thread stopped"),
@@ -209,6 +220,7 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
                     && let Some(packet) = frame.encode(&mut encoder)?
                 {
                     server.send_video(&packet);
+                    (refine_left, refine_at) = (REFINE_FRAMES, Instant::now() + REFINE_AFTER);
                 }
                 if let Some(old) = last.replace(frame) {
                     let _ = capture.recycle.send(old.pixels);
@@ -220,8 +232,20 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
                     frame.presented_us = yuxta_core::now_us();
                     if let Some(packet) = frame.encode(&mut encoder)? {
                         server.send_video(&packet);
+                        (refine_left, refine_at) = (REFINE_FRAMES, Instant::now() + REFINE_AFTER);
                     }
                 }
+            }
+            None if refine_left > 0 && Instant::now() >= refine_at && server.has_client() => {
+                if let Some(frame) = last.as_mut() {
+                    frame.presented_us = yuxta_core::now_us();
+                    if let Some(mut packet) = frame.encode(&mut encoder)? {
+                        packet.refine = true;
+                        server.send_video(&packet);
+                        refine_left = if packet.keyframe { REFINE_FRAMES } else { refine_left - 1 };
+                    }
+                }
+                refine_at = Instant::now() + frame_time;
             }
             None => {}
         }

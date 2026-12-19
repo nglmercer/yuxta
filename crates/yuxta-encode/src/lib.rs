@@ -255,6 +255,7 @@ impl H264 {
                             data: data.to_vec(),
                             keyframe: p.flags & ff::AV_PKT_FLAG_KEY != 0,
                             presented_us: u64::try_from(p.pts).unwrap_or_default(),
+                            refine: false,
                         })
                     }
                 }

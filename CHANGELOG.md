@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Fixed
+
+- Text on a still monitor no longer stays blurry. A keyframe or the last frame of a movement only gets one frame's worth of bits, and a still monitor sends nothing after it, so that blur stayed on screen. Now, 50 ms after the monitor goes still, the last picture is encoded again 20 times, at the frame rate, each pass correcting what the previous one got wrong, and then nothing more is sent. Measured at 2000x1200 and 20 Mbit/s with a terminal full of small text, comparing what the browser drew with the monitor itself: 38.7 dB before, 51.8 dB after. These passes are left out of the latency figures.
+
 ## 0.1.0 - 2026-12-18
 
 First release: Hyprland only.

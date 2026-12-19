@@ -25,6 +25,12 @@ use yuxta_core::{InputEvent, Packet, Transport};
 
 /// Leading byte of a video message.
 const MSG_VIDEO: u8 = 0;
+/// Second byte of a video message: a frame that needs the ones before it.
+const FLAG_DELTA: u8 = 0;
+/// Second byte of a video message: a keyframe.
+const FLAG_KEY: u8 = 1;
+/// Second byte of a video message: the last picture again, sharper.
+const FLAG_REFINE: u8 = 2;
 /// Close code: the token is wrong or expired.
 pub const CLOSE_BAD_TOKEN: u16 = 4001;
 /// Close code: another device took over.
@@ -164,7 +170,7 @@ impl Transport for Server {
         }
         let mut msg = Vec::with_capacity(packet.data.len() + 10);
         msg.push(MSG_VIDEO);
-        msg.push(u8::from(packet.keyframe));
+        msg.push(if packet.keyframe { FLAG_KEY } else if packet.refine { FLAG_REFINE } else { FLAG_DELTA });
         msg.extend_from_slice(&packet.presented_us.to_le_bytes());
         msg.extend_from_slice(&packet.data);
         match client.tx.try_send(Message::binary(msg)) {

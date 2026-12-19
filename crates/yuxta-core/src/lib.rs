@@ -73,6 +73,9 @@ pub struct Packet {
     pub data: Vec<u8>,
     pub keyframe: bool,
     pub presented_us: u64,
+    /// The same picture again, encoded only to sharpen it on a still
+    /// monitor: not a new frame, so it is left out of latency figures.
+    pub refine: bool,
 }
 
 /// Turns frames into a low-latency video stream.
