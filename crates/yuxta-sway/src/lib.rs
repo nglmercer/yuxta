@@ -14,8 +14,19 @@ pub fn in_session() -> bool {
 }
 
 /// Runs `swaymsg` and returns its standard output.
+///
+/// Commands (as opposed to `-t` queries) are passed as a single positional
+/// argument: split argv would let swaymsg's own option parser eat command
+/// flags such as `--custom`, failing on every Sway version.
 pub fn swaymsg(args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("swaymsg").args(args).output().context("running swaymsg (is Sway installed?)")?;
+    let joined = args.join(" ");
+    let one = [joined.as_str()];
+    let argv: &[&str] = if args.first().is_some_and(|a| !a.starts_with('-')) && args.len() > 1 {
+        &one
+    } else {
+        args
+    };
+    let out = Command::new("swaymsg").args(argv).output().context("running swaymsg (is Sway installed?)")?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() {
         bail!("swaymsg {}: {}{}", args.join(" "), text, String::from_utf8_lossy(&out.stderr).trim());
