@@ -12,7 +12,7 @@ Yuxta turns any device with a browser (a tablet, a phone, another computer) into
 - FFmpeg (for VA-API and libx264 encoding).
 - A GPU with VA-API H.264 encoding (AMD or Intel). Software encoding is the fallback.
 - The PC and the device on the same local network.
-- On the device: a modern browser with WebCodecs H.264 decoding (recent Chrome, Edge, Safari 16.4 or later, Firefox 130 or later). The screen stays on while it shows the monitor, where the browser supports it.
+- On the device: a browser with WebCodecs H.264 decoding, such as a recent Chrome or Edge (only Chrome has been tested). The screen stays on while it shows the monitor, where the browser supports it.
 
 ## Install
 

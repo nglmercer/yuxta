@@ -10,6 +10,7 @@ optdepends=('libva-utils: VA-API checks in yuxta doctor'
             'libva-mesa-driver: hardware encoding on AMD GPUs'
             'intel-media-driver: hardware encoding on Intel GPUs')
 makedepends=('cargo' 'git' 'clang' 'cmake' 'npm')
+options=('!lto')
 source=("$pkgname::git+$url.git#tag=v$pkgver")
 sha256sums=('SKIP')
 

@@ -21,6 +21,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - A `Transport` trait in `yuxta-core`, like the other four pieces of the pipeline.
 - Hyprland may take up to 10 s to apply the virtual monitor's mode, up from 3 s, which a busy desktop sometimes needed.
 - `yuxta status | head` and `yuxta pair | head` end quietly.
+- The PKGBUILD builds and passes its tests with `makepkg` (C link-time optimization is off, since it breaks linking aws-lc into a Rust binary).
 - Real latency, measured on the device: its clock follows the server's, and every frame counts from when Hyprland presented it to when the device drew it. `yuxta status` shows the median, the 95th percentile and how much of it was the trip. A device that decodes slower than the stream skips to the next keyframe instead of falling behind.
 - `yuxta pair` shows the running session's address and QR code again; `yuxta status` shows the session, whether a device is connected, and its measurements.
 - The device reconnects by itself and picks up the stream without restarting the session. The server pings it every 2 s and drops it after 10 s of silence, and `yuxta up` stops by itself after `disconnect_timeout_s` (300 s by default, `--disconnect-timeout`) without a device once one has connected.
