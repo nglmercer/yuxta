@@ -1,6 +1,6 @@
 # Yuxta
 
-**Your tablet, to one side.**
+**Your tablet, to one side.** [yimis-source.github.io/yuxta](https://yimis-source.github.io/yuxta/)
 
 Yuxta turns any device with a browser (a tablet, a phone, another computer) into a real extended monitor for a Linux PC. Run one command on the PC, open the link or scan the QR code on the device, and you see and control the virtual monitor by touch. Nothing is installed on the device.
 

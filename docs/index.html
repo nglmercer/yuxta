@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yuxta. Your tablet, to one side.</title>
+<meta name="description" content="Turn any device with a browser into a real extended monitor for Linux. One command on the PC, nothing to install on the device.">
+<meta name="theme-color" content="#f4f4f2">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+:root {
+  --ink: #181d16;
+  --muted: #5f625a;
+  --panel: #f2f2f0;
+  --line: #e3e3df;
+  --night: #1a1c19;
+  --night-ink: #ececea;
+  --radius: 22px;
+  --gap: 6px;
+  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: #fff; color: var(--ink); font: 400 17px/1.5 var(--sans); letter-spacing: -0.01em; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+code, pre { font-family: var(--mono); }
+
+nav { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; padding: 12px 40px; background: rgba(255, 255, 255, 0.72); backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6); border-bottom: 1px solid rgba(0, 0, 0, 0.06); }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 20px; text-decoration: none; }
+.brand svg { width: 28px; height: 28px; }
+nav ul { display: flex; align-items: center; gap: 28px; margin: 0; padding: 0; list-style: none; font-size: 15px; }
+nav ul a { text-decoration: none; }
+nav ul a:not(.btn):hover { color: var(--muted); }
+
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 20px; border-radius: 999px; font-size: 17px; text-decoration: none; transition: transform 0.15s ease, background 0.15s ease; }
+.btn:active { transform: scale(0.97); }
+.btn-dark { background: var(--ink); color: #fff; }
+.btn-dark:hover { background: #2c3229; }
+.btn-soft { background: #e6e6e2; color: var(--ink); }
+.btn-soft:hover { background: #dcdcd7; }
+nav .btn { padding: 6px 16px; font-size: 15px; }
+
+main { display: grid; gap: var(--gap); padding: var(--gap); }
+.panel { background: var(--panel); border-radius: var(--radius); overflow: hidden; }
+
+.hero { display: grid; grid-template-columns: minmax(320px, 400px) 1fr; gap: var(--gap); min-height: min(860px, calc(100vh - 70px)); }
+.hero-copy { display: flex; flex-direction: column; justify-content: flex-end; padding: 64px; }
+.app-icon { width: 64px; height: 64px; margin-bottom: 32px; border-radius: 16px; box-shadow: 0 8px 24px rgba(24, 29, 22, 0.16); }
+h1 { margin: 0 0 32px; font-size: 34px; font-weight: 400; line-height: 1.06; letter-spacing: -0.035em; }
+h1 span { color: var(--muted); }
+.hero-copy .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.hero-copy small { display: block; margin-top: 28px; color: var(--muted); font-size: 14px; }
+
+.stage { position: relative; display: flex; align-items: center; justify-content: center; gap: 4%; padding: 48px; background: radial-gradient(120% 90% at 0% 0%, #a9b6f5 0%, transparent 55%), radial-gradient(90% 80% at 100% 10%, #d8b4f0 0%, transparent 60%), radial-gradient(110% 90% at 80% 100%, #f39a7f 0%, transparent 60%), linear-gradient(160deg, #b7c0f2, #e9b7cf 60%, #f2a48a); }
+
+.window { width: min(560px, 58%); border-radius: 12px; background: rgba(255, 255, 255, 0.94); box-shadow: 0 30px 80px rgba(48, 32, 96, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.06); overflow: hidden; }
+.bar { display: flex; align-items: center; gap: 7px; padding: 11px 14px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.bar i { width: 11px; height: 11px; border-radius: 50%; background: #e1e1dc; }
+.bar b { margin-left: 8px; font-weight: 400; color: var(--ink); }
+.term { margin: 0; padding: 18px 18px 22px; font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; color: #2a2f27; }
+.term .p { color: #5a5fd6; }
+.term .d { color: var(--muted); }
+.term .u { color: #2f6fd6; }
+.term .ok { color: #23703b; }
+.caret { display: inline-block; width: 7px; height: 14px; vertical-align: -2px; background: var(--ink); animation: blink 1.1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+.tablet { position: relative; width: min(360px, 34%); aspect-ratio: 5 / 3.4; padding: 12px; border-radius: 26px; background: #1c1c1e; box-shadow: 0 30px 80px rgba(48, 32, 96, 0.32), inset 0 0 0 2px #3a3a3c; }
+.screen { position: relative; height: 100%; border-radius: 15px; overflow: hidden; background: linear-gradient(150deg, #33395a, #7a4f78 55%, #c36f63); }
+.screen .win { position: absolute; border-radius: 6px; background: rgba(255, 255, 255, 0.9); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25); }
+.screen .win::before { content: ""; position: absolute; inset: 0 0 auto; height: 10px; border-bottom: 1px solid #e6e6e2; }
+.screen .w1 { left: 6%; top: 10%; width: 52%; height: 62%; }
+.screen .w2 { left: 46%; top: 30%; width: 46%; height: 52%; background: rgba(24, 29, 22, 0.88); }
+.screen .w2::before { border-color: rgba(255, 255, 255, 0.08); }
+.screen .lines { position: absolute; left: 10%; right: 10%; top: 22%; display: grid; gap: 6px; }
+.screen .lines span { height: 4px; border-radius: 2px; background: #d6d6d0; }
+.screen .w2 .lines span { background: rgba(160, 230, 170, 0.6); }
+.screen .dock { position: absolute; left: 50%; bottom: 6%; transform: translateX(-50%); display: flex; gap: 5px; padding: 4px 6px; border-radius: 8px; background: rgba(255, 255, 255, 0.28); backdrop-filter: blur(6px); }
+.screen .dock span { width: 12px; height: 12px; border-radius: 4px; background: rgba(255, 255, 255, 0.85); }
+.touch { position: absolute; left: 30%; top: 44%; width: 26px; height: 26px; border-radius: 50%; background: rgba(255, 255, 255, 0.55); box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.18); animation: tap 2.8s ease-in-out infinite; }
+@keyframes tap { 0%, 100% { transform: translate(0, 0) scale(1); } 45% { transform: translate(90%, -60%) scale(0.86); } 60% { transform: translate(90%, -60%) scale(1); } }
+
+.features { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--gap); }
+.feature { display: flex; flex-direction: column; padding: 56px 52px 52px; }
+.demo { display: grid; place-items: center; min-height: 190px; margin-bottom: 36px; }
+.chip { min-width: 260px; padding: 12px 16px; border-radius: 12px; background: #fff; box-shadow: 0 10px 30px rgba(24, 29, 22, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.05); font-size: 13px; }
+.chip .head { display: flex; justify-content: space-between; margin-bottom: 8px; color: var(--muted); }
+.chip .head span:first-child { color: var(--ink); }
+.chip code { font-size: 14px; }
+.chip code .p { color: #5a5fd6; }
+.chip + .chip { margin: -14px 0 0 60px; }
+.stack { display: grid; }
+.qr { width: 112px; height: 112px; padding: 10px; border-radius: 14px; background: #fff; box-shadow: 0 10px 30px rgba(24, 29, 22, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.05); }
+.pill { margin-top: 14px; padding: 6px 12px; border-radius: 999px; background: #2f6fd6; color: #fff; font: 13px var(--mono); }
+.flow { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.flow span { padding: 10px 14px; border-radius: 12px; background: #fff; box-shadow: 0 10px 30px rgba(24, 29, 22, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.05); }
+.flow span.gpu { background: var(--ink); color: #fff; }
+.flow em { font-style: normal; color: var(--muted); }
+h3 { margin: 0 0 12px; font-size: 21px; font-weight: 400; letter-spacing: -0.02em; }
+.feature p { margin: 0; color: var(--muted); font-size: 20px; line-height: 1.4; letter-spacing: -0.015em; }
+
+.night { display: grid; grid-template-columns: 1fr 1.15fr; gap: 64px; padding: 96px 64px; background: var(--night) radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px) 0 0 / 18px 18px; color: var(--night-ink); }
+h2 { margin: 0 0 20px; font-size: 28px; font-weight: 400; line-height: 1.15; letter-spacing: -0.02em; }
+.night .lede { margin: 0 0 40px; color: #a3a69e; font-size: 19px; }
+.cmds { margin: 0; padding: 0; list-style: none; border-top: 1px solid rgba(255, 255, 255, 0.1); }
+.cmds li { display: grid; grid-template-columns: 140px 1fr; gap: 16px; padding: 14px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.1); color: #a3a69e; font-size: 15px; }
+.cmds code { color: var(--night-ink); font-size: 14px; }
+.install { display: grid; gap: 18px; align-content: start; }
+.block { border-radius: 14px; background: #10110f; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08); overflow: hidden; }
+.block .head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); font-size: 13px; color: #a3a69e; }
+.block .head strong { font-weight: 400; color: var(--night-ink); }
+.copy { padding: 4px 10px; border: 0; border-radius: 6px; background: rgba(255, 255, 255, 0.08); color: var(--night-ink); font: 12px var(--sans); cursor: pointer; }
+.copy:hover { background: rgba(255, 255, 255, 0.16); }
+.copy:focus-visible, .btn:focus-visible, a:focus-visible { outline: 2px solid #8b93f0; outline-offset: 2px; }
+.block pre { margin: 0; padding: 16px 18px; overflow-x: auto; font-size: 14px; line-height: 1.7; color: #d9dbd4; }
+.block pre .p { color: #8b93f0; user-select: none; }
+.note { margin: 0; color: #a3a69e; font-size: 14px; }
+
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--gap); }
+.fact-panel { padding: 64px; }
+.fact-panel > p { margin: 0 0 32px; color: var(--muted); font-size: 18px; max-width: 34em; }
+.numbers { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 32px; margin: 0; }
+.numbers div { border-top: 1px solid var(--line); padding-top: 14px; }
+.numbers dt { color: var(--muted); font-size: 14px; }
+.numbers dd { margin: 4px 0 0; font-size: 30px; letter-spacing: -0.03em; }
+.reqs { margin: 0; padding: 0; list-style: none; }
+.reqs li { padding: 14px 0; border-top: 1px solid var(--line); font-size: 16px; }
+.reqs li span { display: block; color: var(--muted); font-size: 14px; }
+
+footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 28px 46px 40px; color: var(--muted); font-size: 14px; }
+footer a { text-decoration: none; }
+footer a:hover { color: var(--ink); }
+
+@media (max-width: 1080px) {
+  .hero, .night, .facts { grid-template-columns: 1fr; }
+  .hero-copy { padding: 48px 36px; }
+  .stage { min-height: 480px; padding: 32px 20px; }
+  .features { grid-template-columns: 1fr; }
+  .night { gap: 48px; padding: 64px 32px; }
+  .fact-panel { padding: 48px 32px; }
+}
+@media (max-width: 640px) {
+  nav { padding: 10px 16px; }
+  nav ul { gap: 16px; }
+  nav ul li.wide { display: none; }
+  .stage { flex-direction: column; gap: 28px; }
+  .window, .tablet { width: 100%; }
+  .feature { padding: 40px 28px; }
+  .cmds li { grid-template-columns: 1fr; gap: 4px; }
+  .numbers { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .caret, .touch { animation: none; }
+}
+</style>
+</head>
+<body>
+<nav>
+  <a class="brand" href="#top" aria-label="Yuxta home">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7f8cf0"/><stop offset=".55" stop-color="#c98ad8"/><stop offset="1" stop-color="#f08a6e"/></linearGradient></defs><rect width="64" height="64" rx="15" fill="url(#g)"/><rect x="9" y="19" width="29" height="21" rx="3.5" fill="none" stroke="#fff" stroke-width="3.2"/><rect x="42" y="23" width="13" height="21" rx="3" fill="#fff"/></svg>
+    Yuxta
+  </a>
+  <ul>
+    <li class="wide"><a href="#how">How it works</a></li>
+    <li class="wide"><a href="#numbers">Numbers</a></li>
+    <li><a href="https://github.com/yimis-source/yuxta">GitHub</a></li>
+    <li><a class="btn btn-dark" href="#install">Install</a></li>
+  </ul>
+</nav>
+
+<main id="top">
+  <section class="hero">
+    <div class="panel hero-copy">
+      <svg class="app-icon" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="url(#g)"/><rect x="9" y="19" width="29" height="21" rx="3.5" fill="none" stroke="#fff" stroke-width="3.2"/><rect x="42" y="23" width="13" height="21" rx="3" fill="#fff"/></svg>
+      <h1>Meet Yuxta.<br><span>Your tablet,<br>to one side.</span></h1>
+      <div class="actions">
+        <a class="btn btn-dark" href="#install">Install</a>
+        <a class="btn btn-soft" href="https://github.com/yimis-source/yuxta">Source</a>
+      </div>
+      <small>Version 0.1 for Linux with Hyprland. Apache-2.0.</small>
+    </div>
+
+    <div class="panel stage" aria-label="A terminal running yuxta up next to a tablet showing the extended desktop">
+      <div class="window" aria-hidden="true">
+        <div class="bar"><i></i><i></i><i></i><b>yuxta up</b></div>
+<pre class="term"><span class="p">$</span> yuxta up
+Virtual monitor YUXTA ready: 2000x1200 at 1920,0 (Vaapi encoding, <span class="ok">frames stay on the GPU</span>).
+
+<span class="d">Open this on your tablet, or scan the code:</span>
+
+  <span class="u">https://192.168.1.20:7420/?t=k3Vq9xR2…</span>
+
+<span class="d">Press Ctrl+C or run `yuxta down` to stop.</span>
+Device connected. <span class="caret"></span></pre>
+      </div>
+      <div class="tablet" aria-hidden="true">
+        <div class="screen">
+          <div class="win w1"><div class="lines"><span></span><span style="width:70%"></span><span></span><span style="width:55%"></span><span style="width:80%"></span></div></div>
+          <div class="win w2"><div class="lines"><span style="width:60%"></span><span></span><span style="width:40%"></span><span style="width:75%"></span></div></div>
+          <div class="dock"><span></span><span></span><span></span><span></span></div>
+          <div class="touch"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="features" id="how">
+    <article class="panel feature">
+      <div class="demo" aria-hidden="true">
+        <div class="stack">
+          <div class="chip"><div class="head"><span>This PC</span><span>Hyprland</span></div><code><span class="p">&gt;</span> yuxta up</code></div>
+          <div class="chip"><div class="head"><span>New monitor</span><span>YUXTA</span></div><code>2000x1200 at 60 Hz</code></div>
+        </div>
+      </div>
+      <h3>One command.</h3>
+      <p>Yuxta adds a real virtual monitor to Hyprland. Windows move onto it like onto any other screen.</p>
+    </article>
+    <article class="panel feature">
+      <div class="demo" aria-hidden="true">
+        <div style="display:grid;justify-items:center">
+          <svg class="qr" viewBox="0 0 21 21" shape-rendering="crispEdges"><path fill="#181d16" d="M0 0h7v7H0zM14 0h7v7h-7zM0 14h7v7H0z"/><path fill="#fff" d="M1 1h5v5H1zM15 1h5v5h-5zM1 15h5v5H1z"/><path fill="#181d16" d="M2 2h3v3H2zM16 2h3v3h-3zM2 16h3v3H2zM8 0h1v2H8zM10 1h2v1h-2zM9 3h2v2H9zM12 4h1v3h-1zM8 6h2v2H8zM0 8h2v1H0zM3 8h3v1H3zM7 9h3v1H7zM11 8h2v2h-2zM14 8h2v1h-2zM17 8h4v1h-4zM1 10h2v2H1zM5 11h2v1H5zM9 11h3v1H9zM14 10h1v3h-1zM16 11h3v1h-3zM20 10h1v3h-1zM8 13h2v2H8zM11 13h2v1h-2zM16 13h2v2h-2zM8 16h1v3H8zM10 16h3v1h-3zM14 15h2v2h-2zM18 16h3v1h-3zM10 18h1v3h-1zM12 19h3v1h-3zM16 18h2v3h-2zM19 19h2v2h-2z"/></svg>
+          <span class="pill">https://192.168.1.20:7420</span>
+        </div>
+      </div>
+      <h3>Nothing to install on the device.</h3>
+      <p>Open the link or scan the code. Any recent browser shows the monitor and takes your touches.</p>
+    </article>
+    <article class="panel feature">
+      <div class="demo" aria-hidden="true">
+        <div class="flow"><span>Hyprland</span><em>to</em><span class="gpu">GPU surface</span><em>to</em><span>H.264</span></div>
+      </div>
+      <h3>Frames stay on the GPU.</h3>
+      <p>Hyprland copies each frame into a surface the encoder made, so the CPU barely notices. With no device connected, nothing is captured at all.</p>
+    </article>
+  </section>
+
+  <section class="panel night" id="install">
+    <div>
+      <h2>Install it in a minute.</h2>
+      <p class="lede">Build it on the PC. The tablet needs nothing but a browser on the same local network.</p>
+      <ul class="cmds">
+        <li><code>yuxta up</code>Creates the virtual monitor and shows the link and QR code</li>
+        <li><code>yuxta down</code>Stops everything and removes the monitor</li>
+        <li><code>yuxta pair</code>Shows the link and QR code again</li>
+        <li><code>yuxta doctor</code>Checks the compositor, GPU, firewall and network</li>
+        <li><code>yuxta status</code>Shows the session, the device and its latency</li>
+      </ul>
+    </div>
+    <div class="install">
+      <div class="block">
+        <div class="head"><strong>Arch Linux</strong><button class="copy" type="button" data-copy="arch">Copy</button></div>
+<pre id="arch"><span class="p">$ </span>git clone https://github.com/yimis-source/yuxta.git
+<span class="p">$ </span>cd yuxta/packaging &amp;&amp; makepkg -si</pre>
+      </div>
+      <div class="block">
+        <div class="head"><strong>From source</strong><button class="copy" type="button" data-copy="src">Copy</button></div>
+<pre id="src"><span class="p">$ </span>git clone https://github.com/yimis-source/yuxta.git &amp;&amp; cd yuxta
+<span class="p">$ </span>cargo build --release
+<span class="p">$ </span>install -Dm755 target/release/yuxta ~/.local/bin/yuxta</pre>
+      </div>
+      <div class="block">
+        <div class="head"><strong>Then</strong><button class="copy" type="button" data-copy="run">Copy</button></div>
+<pre id="run"><span class="p">$ </span>yuxta doctor
+<span class="p">$ </span>yuxta up</pre>
+      </div>
+      <p class="note">An AUR package is coming. The first time, the browser warns about Yuxta's own certificate, made on your PC; accept it once.</p>
+    </div>
+  </section>
+
+  <section class="facts" id="numbers">
+    <div class="panel fact-panel">
+      <h2>Measured, not estimated.</h2>
+      <p>On an AMD Ryzen with Radeon Vega graphics, a 2000x1200 virtual monitor at 60 Hz and 20 Mbit/s, with every frame changing.</p>
+      <dl class="numbers">
+        <div><dt>CPU of yuxta while streaming</dt><dd>3 %</dd></div>
+        <div><dt>Captured to encoded, p50</dt><dd>13.0 ms</dd></div>
+        <div><dt>Frames per second</dt><dd>59.1</dd></div>
+        <div><dt>With no device connected</dt><dd>0 % CPU</dd></div>
+      </dl>
+    </div>
+    <div class="panel fact-panel">
+      <h2>What you need.</h2>
+      <ul class="reqs">
+        <li>Linux with Hyprland<span>Sway, X11, KDE Plasma and GNOME are planned.</span></li>
+        <li>FFmpeg and a GPU with VA-API H.264<span>AMD or Intel. Software encoding is the fallback.</span></li>
+        <li>The same local network<span>Yuxta listens only on your local address, never on the internet.</span></li>
+        <li>A browser with WebCodecs on the device<span>A recent Chrome or Edge. The screen stays on while it shows the monitor.</span></li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>Yuxta 0.1.0. Apache-2.0.</span>
+  <span><a href="https://github.com/yimis-source/yuxta">GitHub</a> &nbsp; <a href="https://github.com/yimis-source/yuxta/blob/main/docs/troubleshooting.md">Troubleshooting</a> &nbsp; <a href="https://github.com/yimis-source/yuxta/releases">Releases</a></span>
+</footer>
+
+<script>
+document.querySelectorAll(".copy").forEach(function (button) {
+  button.addEventListener("click", function () {
+    var text = document.getElementById(button.dataset.copy).innerText.replace(/^\$ /gm, "");
+    navigator.clipboard.writeText(text).then(function () {
+      button.textContent = "Copied";
+      setTimeout(function () { button.textContent = "Copy"; }, 1600);
+    });
+  });
+});
+</script>
+</body>
+</html>
