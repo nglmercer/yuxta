@@ -4,10 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-18
+
+First release: Hyprland only.
+
 ### Added
 
 - Workspace with one crate per pipeline piece and the interfaces each backend implements.
-- `yuxta doctor`: checks Hyprland and its config API, PipeWire, the screen-sharing portal, the GPU render node, VA-API H.264 encoding, uinput, the firewall, the port and the local network address, with a fix for each problem.
+- `yuxta doctor`: checks Hyprland and its config API, the Wayland protocols it uses, the GPU render node, VA-API H.264 encoding, the firewall, the port and the local network address, with a fix for each problem.
 - Optional configuration in `~/.config/yuxta/config.toml`.
 - `yuxta up` creates the virtual monitor (Hyprland, with Lua or classic config) and removes it on Ctrl+C, SIGTERM, SIGHUP or `yuxta down`; flags override the config for one session. A monitor left behind by a killed session is cleaned up by the next `yuxta up` or `yuxta down`.
 - Capture of the virtual monitor alone through wlr-screencopy, with no permission dialog; frames arrive only when the monitor changes.

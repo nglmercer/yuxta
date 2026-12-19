@@ -23,11 +23,13 @@ cargo build --release
 install -Dm755 target/release/yuxta ~/.local/bin/yuxta
 ```
 
-On Arch Linux, `packaging/PKGBUILD` builds a package:
+On Arch Linux, from the AUR:
 
 ```sh
-cd packaging && makepkg -si
+yay -S yuxta
 ```
+
+or build the package yourself with `packaging/PKGBUILD` (`cd packaging && makepkg -si`).
 
 ## Usage
 
