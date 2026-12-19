@@ -223,20 +223,13 @@ impl Layout<'_> {
     }
 
     pub fn switch(&mut self, target: &str) -> anyhow::Result<()> {
-        use crate::desktop::Desktop;
         let dual = target == "extend2";
         let mode = if target == "mirror" { Mode::Mirror } else { Mode::Extend };
         let replace = self.outputs[0].lease.mode != mode;
         if !replace && dual == (self.outputs.len() == 2) {
             return Ok(());
         }
-        let desktop = crate::desktop::detect().context("unknown desktop")?;
-        if !matches!(desktop, Desktop::Sway | Desktop::Hyprland) {
-            if dual {
-                bail!("{} supports one Yuxta output only. Extend 2 requires Hyprland or Sway 1.8+.", desktop.name());
-            }
-            bail!("{} uses a single display session. Stop and start in {} mode to change capture source.", desktop.name(), target);
-        }
+        crate::desktop::detect().context("unknown desktop")?.check_switch(target)?;
 
         // Prepare both streams before committing mirror -> extend 2. Failed
         // preparation drops only the new leases, keeping the old stream live.
@@ -245,8 +238,14 @@ impl Layout<'_> {
         // Exclude our own outputs even if the compositor lists one first.
         let mut mirror = self.mirror.clone();
         if mode == Mode::Mirror {
-            let available = self.display.monitors()?.into_iter().filter(|m| !self.outputs.iter().any(|o| o.lease.monitor.name == m.name));
-            mirror = Some(yuxta_core::ipc::select(available.collect(), mirror.as_deref())?.name);
+            let owned = |m: &Monitor| self.outputs.iter().any(|o| o.lease.monitor.name == m.name);
+            let active = self.display.mirror(mirror.as_deref())?;
+            if owned(&active) {
+                let available = self.display.monitors()?.into_iter().filter(|m| !owned(m)).collect();
+                mirror = Some(yuxta_core::ipc::select(available, mirror.as_deref())?.name);
+            } else {
+                mirror = Some(active.name);
+            }
         }
         let start = |n| {
             let lease = Lease::open(self.display, self.config, mode, mirror.as_deref(), n, true)?;

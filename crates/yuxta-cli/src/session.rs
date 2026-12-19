@@ -341,6 +341,17 @@ fn run(config: &Config, start: Start, usb: bool, life: &mut Lifecycle) -> anyhow
             if let Ok(control::Request(command, stream)) = bridge.0.try_recv() {
                 match command {
                     control::Command::Mode(target) => {
+                        // A rejected manual selection must not consume the
+                        // first-device profile or end the waiting session.
+                        let check = match target.as_str() {
+                            "extend2" => crate::desktop::detect().context("unknown desktop").and_then(|d| d.check_switch(&target)),
+                            "mirror" => crate::desktop::connect().and_then(|d| yuxta_core::ipc::select(d.monitors()?, None).map(|_| ())),
+                            _ => Ok(()),
+                        };
+                        if let Err(e) = check {
+                            control::reply(stream, Err(e));
+                            continue;
+                        }
                         let mode = if target == "mirror" { Mode::Mirror } else { Mode::Extend };
                         manual = Some((target, stream));
                         break Profile { mode, ..Default::default() };
