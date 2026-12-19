@@ -170,7 +170,13 @@ impl Transport for Server {
         }
         let mut msg = Vec::with_capacity(packet.data.len() + 10);
         msg.push(MSG_VIDEO);
-        msg.push(if packet.keyframe { FLAG_KEY } else if packet.refine { FLAG_REFINE } else { FLAG_DELTA });
+        msg.push(if packet.keyframe {
+            FLAG_KEY
+        } else if packet.refine {
+            FLAG_REFINE
+        } else {
+            FLAG_DELTA
+        });
         msg.extend_from_slice(&packet.presented_us.to_le_bytes());
         msg.extend_from_slice(&packet.data);
         match client.tx.try_send(Message::binary(msg)) {
