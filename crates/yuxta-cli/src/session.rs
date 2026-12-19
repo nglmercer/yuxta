@@ -169,6 +169,10 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
             }
             _ => {}
         }
+        if let Some(report) = server.take_latency() {
+            session.stats = report;
+            session.write()?;
+        }
         if let Some(since) = alone_since
             && config.disconnect_timeout_s > 0
             && since.elapsed() >= Duration::from_secs(u64::from(config.disconnect_timeout_s))
@@ -199,7 +203,7 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
             // A still monitor sends nothing new: answer a keyframe request with the last frame.
             None if wants_key => {
                 if let Some(frame) = last.as_mut() {
-                    frame.presented_us = pipeline::now_us();
+                    frame.presented_us = yuxta_core::now_us();
                     if let Some(packet) = encoder.encode(frame.view())? {
                         server.send_video(&packet);
                     }

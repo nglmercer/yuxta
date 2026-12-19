@@ -70,6 +70,8 @@ struct Shared {
     next_id: AtomicU64,
     input: Sender<InputEvent>,
     size: (u32, u32),
+    /// The device's latest latency report, as `yuxta status` shows it.
+    latency: Mutex<Option<String>>,
 }
 
 pub struct Server {
@@ -104,6 +106,7 @@ impl Server {
             next_id: AtomicU64::new(1),
             input,
             size,
+            latency: Mutex::new(None),
         });
         let accept = Arc::clone(&shared);
         std::thread::Builder::new()
@@ -120,6 +123,11 @@ impl Server {
             })
             .context("starting the web server")?;
         Ok((Self { shared, addr }, events))
+    }
+
+    /// The device's latest latency report since the last call, if any.
+    pub fn take_latency(&self) -> Option<String> {
+        self.shared.latency.lock().ok()?.take()
     }
 
     pub fn has_client(&self) -> bool {
@@ -374,6 +382,11 @@ fn pump(ws: &mut WebSocket<Tls>, rx: &Receiver<Message>, shared: &Shared) -> any
                                 let _ = shared.input.send(event);
                             } else if text.as_str() == "keyframe" {
                                 shared.keyframe_wanted.store(true, Ordering::Relaxed);
+                            } else if let Some(client_ms) = text.strip_prefix("t ").and_then(|t| t.parse::<f64>().ok()) {
+                                let reply = format!(r#"{{"type":"time","client":{client_ms},"server_us":{}}}"#, yuxta_core::now_us());
+                                write_blocking(ws, Message::text(reply))?;
+                            } else if let Some(report) = parse_latency(&text) {
+                                *shared.latency.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
                             }
                         }
                         Message::Close(_) => return Ok(()),
@@ -409,6 +422,18 @@ fn write_blocking(ws: &mut WebSocket<Tls>, msg: Message) -> anyhow::Result<()> {
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// A latency report from the device, `l p50 p95 rtt frames arrived50` in
+/// milliseconds (`arrived50`: the median up to the moment a frame reached
+/// the device, before decoding), rewritten from the parsed numbers so nothing the device
+/// sends reaches a file or a terminal as it came.
+fn parse_latency(text: &str) -> Option<String> {
+    let mut n = text.strip_prefix("l ")?.split(' ').map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite() && (0.0..1e6).contains(v)));
+    let (p50, p95, rtt, frames, arrived) = (n.next()??, n.next()??, n.next()??, n.next()??, n.next()??);
+    n.next().is_none().then(|| {
+        format!("latency p50 {p50:.1} ms, p95 {p95:.1} ms over {frames:.0} frames (p50 {arrived:.1} ms to arrive, the rest decoding); network round trip {rtt:.1} ms")
+    })
 }
 
 /// Touch from the device: `m x y` (move to a position, each `0..=1`),
@@ -462,6 +487,17 @@ mod tests {
         drop(slots);
         assert_eq!(pending.lock().unwrap().total, 0);
         assert!(pending.lock().unwrap().by_address.is_empty());
+    }
+
+    #[test]
+    fn latency_reports_are_rewritten_from_numbers_only() {
+        assert_eq!(
+            parse_latency("l 21.04 30 4.5 290 12").unwrap(),
+            "latency p50 21.0 ms, p95 30.0 ms over 290 frames (p50 12.0 ms to arrive, the rest decoding); network round trip 4.5 ms"
+        );
+        for bad in ["l 1 2 3 4", "l 1 2 3 4 5 6", "l 1 2 x 4 5", "l 1 2 NaN 4 5", "l -1 2 3 4 5", "l 1 2 3 4 5\n\x1b[2J"] {
+            assert!(parse_latency(bad).is_none(), "{bad:?}");
+        }
     }
 
     #[test]

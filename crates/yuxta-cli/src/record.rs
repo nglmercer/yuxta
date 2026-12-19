@@ -48,7 +48,7 @@ pub fn record(config: &Config, file: &Path, seconds: u64, software: bool) -> any
             let t = Instant::now();
             if let Some(p) = encoder.encode(frame.view())? {
                 encode_ms.push(t.elapsed().as_secs_f64() * 1000.0);
-                latency_ms.push(pipeline::now_us().saturating_sub(p.presented_us) as f64 / 1000.0);
+                latency_ms.push(yuxta_core::now_us().saturating_sub(p.presented_us) as f64 / 1000.0);
                 bytes += p.data.len();
                 keyframes += usize::from(p.keyframe);
                 out.write_all(&p.data)?;

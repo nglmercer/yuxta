@@ -347,6 +347,10 @@ mod tests {
 
     #[test]
     fn vaapi_encodes_every_frame_at_once() {
+        if !std::path::Path::new(DEFAULT_DEVICE).exists() {
+            eprintln!("skipped: no GPU render node at {DEFAULT_DEVICE}");
+            return;
+        }
         encodes_every_frame_at_once(Kind::Vaapi);
     }
 }

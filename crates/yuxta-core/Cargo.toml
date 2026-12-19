@@ -7,6 +7,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+rustix = { version = "1.1.6", features = ["time"] }
 anyhow = "1.0.105"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"

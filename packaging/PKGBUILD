@@ -5,12 +5,11 @@ pkgdesc='Turn any device with a browser into a real extended monitor for Linux'
 arch=('x86_64' 'aarch64')
 url='https://github.com/yimis-source/yuxta'
 license=('Apache-2.0')
-depends=('hyprland' 'pipewire' 'libva')
-optdepends=('xdg-desktop-portal-hyprland: PipeWire screen capture'
-            'libva-utils: VA-API checks in yuxta doctor'
+depends=('hyprland' 'ffmpeg' 'libva')
+optdepends=('libva-utils: VA-API checks in yuxta doctor'
             'libva-mesa-driver: hardware encoding on AMD GPUs'
             'intel-media-driver: hardware encoding on Intel GPUs')
-makedepends=('cargo' 'git')
+makedepends=('cargo' 'git' 'clang' 'cmake' 'npm')
 source=("$pkgname::git+$url.git#tag=v$pkgver")
 sha256sums=('SKIP')
 
@@ -18,6 +17,7 @@ prepare() {
   cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+  npm ci --prefix web
 }
 
 build() {

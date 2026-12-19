@@ -11,12 +11,13 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    container: archlinux:latest
     steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git rustup clang cmake ffmpeg nodejs npm
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - run: rustup default stable && rustup component add clippy rustfmt
       - uses: Swatinem/rust-cache@v2
+      - run: npm ci --prefix web
       - run: cargo fmt --check
       - run: cargo build --workspace --all-targets
       - run: cargo test --workspace

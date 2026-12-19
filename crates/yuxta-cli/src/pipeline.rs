@@ -39,12 +39,6 @@ pub struct Capture {
     _thread: JoinHandle<()>,
 }
 
-/// Monotonic clock in microseconds, the clock screencopy timestamps use.
-pub fn now_us() -> u64 {
-    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    t.tv_sec as u64 * 1_000_000 + t.tv_nsec as u64 / 1_000
-}
-
 pub fn start(output: &str) -> anyhow::Result<Capture> {
     let mut screencopy = Screencopy::connect(output)?;
     let (tx, frames) = sync_channel(QUEUE);

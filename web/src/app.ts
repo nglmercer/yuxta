@@ -29,7 +29,39 @@ function show(text: string): void {
   statusBox.hidden = text === "";
 }
 
-const stats = { decoded: 0, chunks: 0, keyframes: 0 };
+const stats = { decoded: 0, chunks: 0, keyframes: 0, skipped: 0, latency: "" };
+// A decoder slower than the stream would queue frames and fall further behind each second.
+const MAX_DECODE_QUEUE = 2;
+const SYNC_MS = 2000;
+const REPORT_MS = 5000;
+const clock = { offsetMs: NaN, rttMs: Infinity, samples: [] as { offsetMs: number; rttMs: number }[] };
+let latencies: number[] = [];
+let arrivals: number[] = [];
+
+function onTime(clientMs: number, serverUs: number): void {
+  const rttMs = performance.now() - clientMs;
+  clock.samples.push({ offsetMs: serverUs / 1000 - (clientMs + rttMs / 2), rttMs });
+  if (clock.samples.length > 10) clock.samples.shift();
+  const best = clock.samples.reduce((a, b) => (b.rttMs < a.rttMs ? b : a));
+  clock.offsetMs = best.offsetMs;
+  clock.rttMs = best.rttMs;
+}
+
+function percentile(sorted: number[], p: number): number {
+  return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+}
+
+setInterval(() => send(`t ${performance.now()}`), SYNC_MS);
+setInterval(() => {
+  if (latencies.length === 0) return;
+  const sorted = latencies.sort((a, b) => a - b);
+  const arrived = arrivals.sort((a, b) => a - b);
+  const msg = `l ${percentile(sorted, 0.5).toFixed(2)} ${percentile(sorted, 0.95).toFixed(2)} ${clock.rttMs.toFixed(2)} ${sorted.length} ${percentile(arrived, 0.5).toFixed(2)}`;
+  stats.latency = msg;
+  send(msg);
+  latencies = [];
+  arrivals = [];
+}, REPORT_MS);
 (globalThis as unknown as { yuxta: typeof stats }).yuxta = stats;
 
 let decoder: VideoDecoder | null = null;
@@ -58,6 +90,7 @@ async function newDecoder(codec: string, width: number, height: number): Promise
   decoder = new VideoDecoder({
     output: (frame) => {
       ctx.drawImage(frame, 0, 0);
+      if (!Number.isNaN(clock.offsetMs)) latencies.push(performance.now() + clock.offsetMs - frame.timestamp / 1000);
       frame.close();
       stats.decoded += 1;
       show("");
@@ -190,11 +223,15 @@ function connect(): void {
   }
   const ws = new WebSocket(`wss://${location.host}/ws?t=${encodeURIComponent(token)}`);
   socket = ws;
+  clock.samples = [];
+  ws.addEventListener("open", () => send(`t ${performance.now()}`));
   ws.binaryType = "arraybuffer";
   ws.onmessage = (event) => {
     if (typeof event.data === "string") {
       const msg = JSON.parse(event.data);
-      if (msg.type === "config") {
+      if (msg.type === "time") {
+        onTime(msg.client, msg.server_us);
+      } else if (msg.type === "config") {
         void newDecoder(msg.codec, msg.width, msg.height).then(() => ws.send("keyframe"));
       }
       return;
@@ -202,10 +239,18 @@ function connect(): void {
     const bytes = new Uint8Array(event.data);
     if (bytes[0] !== MSG_VIDEO || decoder === null || decoder.state !== "configured") return;
     const key = bytes[1] === 1;
-    if (waitingForKey && !key) return;
+    if (!key && decoder.decodeQueueSize >= MAX_DECODE_QUEUE) {
+      if (!waitingForKey) ws.send("keyframe");
+      waitingForKey = true;
+    }
+    if (waitingForKey && !key) {
+      stats.skipped += 1;
+      return;
+    }
     waitingForKey = false;
     const timestamp = Number(new DataView(event.data).getBigUint64(2, true));
     stats.chunks += 1;
+    if (!Number.isNaN(clock.offsetMs)) arrivals.push(performance.now() + clock.offsetMs - timestamp / 1000);
     if (key) stats.keyframes += 1;
     decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: bytes.subarray(10) }));
   };
