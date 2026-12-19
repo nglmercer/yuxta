@@ -11,6 +11,9 @@ use crate::MonitorSpec;
 pub const DEFAULT_MONITOR: &str = "YUXTA";
 /// Port the web server listens on unless configured.
 pub const DEFAULT_PORT: u16 = 7420;
+/// Seconds without a device before `yuxta up` stops by itself, once one
+/// has connected; 0 never stops.
+pub const DEFAULT_DISCONNECT_TIMEOUT_S: u32 = 300;
 /// Video bitrate unless configured: enough for 2000x1200 text at 60 fps.
 pub const DEFAULT_BITRATE_KBPS: u32 = 20_000;
 
@@ -24,6 +27,7 @@ pub struct Config {
     pub position: String,
     pub bitrate_kbps: u32,
     pub port: u16,
+    pub disconnect_timeout_s: u32,
 }
 
 impl Default for Config {
@@ -36,6 +40,7 @@ impl Default for Config {
             position: "auto-right".to_string(),
             bitrate_kbps: DEFAULT_BITRATE_KBPS,
             port: DEFAULT_PORT,
+            disconnect_timeout_s: DEFAULT_DISCONNECT_TIMEOUT_S,
         }
     }
 }

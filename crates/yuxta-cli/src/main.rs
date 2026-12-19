@@ -66,6 +66,9 @@ struct UpArgs {
     /// Port of the web server
     #[arg(long)]
     port: Option<u16>,
+    /// Stop after this many seconds without a device, once one has connected (0: never)
+    #[arg(long)]
+    disconnect_timeout: Option<u32>,
 }
 
 impl UpArgs {
@@ -77,6 +80,7 @@ impl UpArgs {
         c.position = self.position.unwrap_or(c.position);
         c.bitrate_kbps = self.bitrate.unwrap_or(c.bitrate_kbps);
         c.port = self.port.unwrap_or(c.port);
+        c.disconnect_timeout_s = self.disconnect_timeout.unwrap_or(c.disconnect_timeout_s);
         c.validate()?;
         Ok(c)
     }

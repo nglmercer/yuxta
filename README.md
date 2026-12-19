@@ -51,6 +51,7 @@ refresh_hz = 60
 position = "auto-right"
 bitrate_kbps = 20000
 port = 7420
+disconnect_timeout_s = 300
 ```
 
 ## Security

@@ -33,11 +33,18 @@ pub const CLOSE_REPLACED: u16 = 4002;
 /// stream waits for the next keyframe.
 const CLIENT_QUEUE: usize = 8;
 /// How long a request head may take to arrive.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 /// Largest request head accepted.
 const MAX_HEAD: usize = 8 * 1024;
-/// Connections served at once; more are closed straight away.
+/// How often the server pings the device.
+const PING_EVERY: Duration = Duration::from_secs(2);
+/// A device that sends nothing (not even a pong) for this long is gone.
+const DEAD_AFTER: Duration = Duration::from_secs(10);
+/// Connections still sending their request head, at once; more are closed
+/// straight away. A connected device no longer counts.
 const MAX_CONNECTIONS: usize = 16;
+/// Of those, how many one address may hold.
+const MAX_PER_ADDRESS: usize = 4;
 /// How long the connection loop waits for video before checking for input.
 const POLL: Duration = Duration::from_millis(2);
 
@@ -102,20 +109,13 @@ impl Server {
         std::thread::Builder::new()
             .name("yuxta-accept".into())
             .spawn(move || {
-                let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let pending = Arc::new(Mutex::new(Pending::default()));
                 for stream in listener.incoming().flatten() {
-                    if open.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
-                        open.fetch_sub(1, Ordering::AcqRel);
-                        continue;
-                    }
-                    let (shared, tls, slot) = (Arc::clone(&accept), Arc::clone(&tls), Arc::clone(&open));
-                    let spawned = std::thread::Builder::new().name("yuxta-conn".into()).spawn(move || {
-                        let _ = serve(stream, &shared, tls);
-                        slot.fetch_sub(1, Ordering::AcqRel);
+                    let Some(slot) = Slot::take(&pending, &stream) else { continue };
+                    let (shared, tls) = (Arc::clone(&accept), Arc::clone(&tls));
+                    let _ = std::thread::Builder::new().name("yuxta-conn".into()).spawn(move || {
+                        let _ = serve(stream, slot, &shared, tls);
                     });
-                    if spawned.is_err() {
-                        open.fetch_sub(1, Ordering::AcqRel);
-                    }
                 }
             })
             .context("starting the web server")?;
@@ -164,6 +164,47 @@ impl Server {
                 self.shared.keyframe_wanted.store(true, Ordering::Relaxed);
             }
             Err(TrySendError::Disconnected(_)) => *guard = None,
+        }
+    }
+}
+
+/// Connections still sending their request head: in total and per address.
+#[derive(Default)]
+struct Pending {
+    total: usize,
+    by_address: std::collections::HashMap<std::net::IpAddr, usize>,
+}
+
+/// A place among the [`Pending`] connections, given back when dropped.
+struct Slot {
+    pending: Arc<Mutex<Pending>>,
+    address: std::net::IpAddr,
+}
+
+impl Slot {
+    fn take(pending: &Arc<Mutex<Pending>>, stream: &TcpStream) -> Option<Self> {
+        let address = stream.peer_addr().ok()?.ip();
+        let mut p = pending.lock().ok()?;
+        let mine = p.by_address.get(&address).copied().unwrap_or(0);
+        if p.total >= MAX_CONNECTIONS || mine >= MAX_PER_ADDRESS {
+            return None;
+        }
+        p.total += 1;
+        p.by_address.insert(address, mine + 1);
+        Some(Self { pending: Arc::clone(pending), address })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Ok(mut p) = self.pending.lock() {
+            p.total = p.total.saturating_sub(1);
+            if let Some(n) = p.by_address.get_mut(&self.address) {
+                *n -= 1;
+                if *n == 0 {
+                    p.by_address.remove(&self.address);
+                }
+            }
         }
     }
 }
@@ -235,11 +276,13 @@ fn respond(stream: &mut Tls, status: &str, kind: &str, body: &[u8]) -> std::io::
     stream.flush()
 }
 
-fn serve(tcp: TcpStream, shared: &Shared, tls: Arc<rustls::ServerConfig>) -> anyhow::Result<()> {
+fn serve(tcp: TcpStream, slot: Slot, shared: &Shared, tls: Arc<rustls::ServerConfig>) -> anyhow::Result<()> {
     tcp.set_nodelay(true)?;
     let conn = rustls::ServerConnection::new(tls)?;
     let mut stream = rustls::StreamOwned::new(conn, tcp);
-    let Some(head) = read_head(&mut stream)? else { return Ok(()) };
+    let head = read_head(&mut stream);
+    drop(slot);
+    let Some(head) = head? else { return Ok(()) };
     let Some(req) = parse_request(&head) else {
         return Ok(respond(&mut stream, "400 Bad Request", "text/plain", b"bad request")?);
     };
@@ -295,9 +338,18 @@ fn websocket(mut stream: Tls, req: &Request, shared: &Shared) -> anyhow::Result<
     result
 }
 
-/// Moves video to the device and input from it until either side closes.
+/// Moves video to the device and input from it until either side closes
+/// or the device stops answering.
 fn pump(ws: &mut WebSocket<Tls>, rx: &Receiver<Message>, shared: &Shared) -> anyhow::Result<()> {
+    let (mut heard, mut pinged) = (Instant::now(), Instant::now());
     loop {
+        if heard.elapsed() > DEAD_AFTER {
+            anyhow::bail!("the device stopped answering");
+        }
+        if pinged.elapsed() > PING_EVERY {
+            write_blocking(ws, Message::Ping(Vec::new().into()))?;
+            pinged = Instant::now();
+        }
         match rx.recv_timeout(POLL) {
             Ok(msg) => {
                 let closing = matches!(msg, Message::Close(_));
@@ -314,15 +366,20 @@ fn pump(ws: &mut WebSocket<Tls>, rx: &Receiver<Message>, shared: &Shared) -> any
         }
         loop {
             match ws.read() {
-                Ok(Message::Text(text)) => {
-                    if let Some(event) = parse_input(&text) {
-                        let _ = shared.input.send(event);
-                    } else if text.as_str() == "keyframe" {
-                        shared.keyframe_wanted.store(true, Ordering::Relaxed);
+                Ok(msg) => {
+                    heard = Instant::now();
+                    match msg {
+                        Message::Text(text) => {
+                            if let Some(event) = parse_input(&text) {
+                                let _ = shared.input.send(event);
+                            } else if text.as_str() == "keyframe" {
+                                shared.keyframe_wanted.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        Message::Close(_) => return Ok(()),
+                        _ => {}
                     }
                 }
-                Ok(Message::Close(_)) => return Ok(()),
-                Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
                 Err(e) => return Err(e.into()),
@@ -331,8 +388,10 @@ fn pump(ws: &mut WebSocket<Tls>, rx: &Receiver<Message>, shared: &Shared) -> any
     }
 }
 
-/// Writes `msg` on the non-blocking socket, waiting out a full send buffer.
+/// Writes `msg` on the non-blocking socket, waiting out a full send buffer
+/// for at most [`DEAD_AFTER`].
 fn write_blocking(ws: &mut WebSocket<Tls>, msg: Message) -> anyhow::Result<()> {
+    let start = Instant::now();
     let mut pending = Some(msg);
     loop {
         let r = match pending.take() {
@@ -341,13 +400,14 @@ fn write_blocking(ws: &mut WebSocket<Tls>, msg: Message) -> anyhow::Result<()> {
         };
         match r {
             Ok(()) => return Ok(()),
-            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(POLL),
-            Err(tungstenite::Error::WriteBufferFull(m)) => {
-                pending = Some(*m);
-                std::thread::sleep(POLL);
-            }
+            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(tungstenite::Error::WriteBufferFull(m)) => pending = Some(*m),
             Err(e) => return Err(e.into()),
         }
+        if start.elapsed() > DEAD_AFTER {
+            anyhow::bail!("the device stopped reading");
+        }
+        std::thread::sleep(POLL);
     }
 }
 
@@ -387,6 +447,21 @@ mod tests {
         assert!(same_token(&a, &a.clone()));
         assert!(!same_token(&a, &b));
         assert!(!same_token(&a, &a[..31]));
+    }
+
+    #[test]
+    fn pending_connections_are_capped_in_total_and_per_address() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let streams: Vec<TcpStream> = (0..MAX_PER_ADDRESS + 1).map(|_| TcpStream::connect(addr).unwrap()).collect();
+        let mut slots: Vec<Slot> = streams[..MAX_PER_ADDRESS].iter().map(|s| Slot::take(&pending, s).unwrap()).collect();
+        assert!(Slot::take(&pending, &streams[MAX_PER_ADDRESS]).is_none(), "one address may not hold more");
+        slots.pop();
+        assert!(Slot::take(&pending, &streams[MAX_PER_ADDRESS]).is_some(), "a slot given back is free again");
+        drop(slots);
+        assert_eq!(pending.lock().unwrap().total, 0);
+        assert!(pending.lock().unwrap().by_address.is_empty());
     }
 
     #[test]

@@ -133,7 +133,27 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     println!("The first time, the browser warns about the certificate: it is yuxta's own, made on this PC. Accept it to continue.");
     println!("Press Ctrl+C or run `yuxta down` to stop.");
     let mut last: Option<pipeline::OwnedFrame> = None;
+    let mut alone_since: Option<Instant> = None;
+    let mut connected = false;
     while !stop.load(Ordering::Relaxed) {
+        match (server.has_client(), connected) {
+            (true, false) => {
+                println!("Device connected.");
+                (connected, alone_since) = (true, None);
+            }
+            (false, true) => {
+                println!("Device disconnected; waiting for it to come back.");
+                (connected, alone_since) = (false, Some(Instant::now()));
+            }
+            _ => {}
+        }
+        if let Some(since) = alone_since
+            && config.disconnect_timeout_s > 0
+            && since.elapsed() >= Duration::from_secs(u64::from(config.disconnect_timeout_s))
+        {
+            println!("No device for {} s: stopping.", config.disconnect_timeout_s);
+            break;
+        }
         let frame = match capture.frames.recv_timeout(TICK) {
             Ok(frame) => Some(frame?),
             Err(RecvTimeoutError::Timeout) => None,

@@ -52,7 +52,7 @@ One WebSocket per device carries:
 - to the device: a text `config` message (WebCodecs codec string from the stream's SPS, width, height), then binary video messages: a type byte (0), a keyframe byte, the presentation time in microseconds (8 bytes, little-endian) and an Annex B access unit;
 - from the device: `keyframe` requests and input as short text messages: `m x y` (move to a position, each `0..=1` of the monitor), `d l`, `u l`, `d r`, `u r` (buttons), `s dx dy` (scroll in monitor pixels).
 
-When the device falls behind, packets are dropped and nothing is sent until the next keyframe, which is requested at once. A device with the right token takes over from the previous one, so a tablet that lost Wi-Fi reconnects without waiting for the old connection to time out.
+When the device falls behind, packets are dropped and nothing is sent until the next keyframe, which is requested at once. A device with the right token takes over from the previous one, so a tablet that lost Wi-Fi reconnects without waiting for the old connection to time out. The server pings the device every 2 s and drops it after 10 s without hearing from it; a write that cannot go out for 10 s drops it too.
 
 ## Input
 
