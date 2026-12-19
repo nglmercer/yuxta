@@ -57,7 +57,14 @@ fn ipc_command(op: &Operation) -> anyhow::Result<Vec<String>> {
 
 impl DisplayBackend for Sway {
     fn ipc(&self, operation: &Operation) -> anyhow::Result<String> {
-        swaymsg(&ipc_command(operation)?.iter().map(String::as_str).collect::<Vec<_>>())
+        let args = ipc_command(operation)?;
+        if matches!(operation, Operation::Native(_)) && args.iter().any(|arg| arg == "--monitor" || arg == "-m") {
+            // A subscription may never finish. Stream events to the caller.
+            let status = Command::new("swaymsg").args(&args).status().context("monitoring Sway events")?;
+            anyhow::ensure!(status.success(), "swaymsg exited with {status}");
+            return Ok(String::new());
+        }
+        swaymsg(&args.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
     fn create(&self, spec: &MonitorSpec) -> anyhow::Result<Monitor> {

@@ -35,6 +35,9 @@ button:disabled { opacity: .6; cursor: default; }
 .error { background: #fdeceA; color: var(--bad); border-radius: 12px; padding: 10px 12px; margin: 0 0 16px; white-space: pre-wrap; font-size: 14px; }
 pre.report { font: 12px/1.45 var(--mono); background: var(--panel); border-radius: 12px; padding: 12px; overflow-x: auto; white-space: pre-wrap; margin: 12px 0 0; }
 [hidden] { display: none !important; }
+form { margin-bottom: 22px; }
+label {display:flex;justify-content:space-between;margin-bottom:6px}
+input { width:7em; font:inherit; border:1px solid var(--line); border-radius:6px; padding:4px; }
 </style>
 </head>
 <body>
@@ -52,7 +55,14 @@ pre.report { font: 12px/1.45 var(--mono); background: var(--panel); border-radiu
   <section id="running" hidden>
     <div class="qr" id="qr" aria-label="QR code with the address to open on the device"></div>
     <p class="url" id="url"></p>
+    <p class="stats" id="video"></p>
     <p class="stats" id="stats"></p>
+    <form id="quality">
+      <label>Bitrate (kbit/s) <input id="rate" type="number" min="500" max="200000" value="20000" required></label>
+      <label>Stream size (%) <input id="scale" type="number" min="25" max="100" value="100" required></label>
+      <label>Target fps <input id="fps" type="number" min="1" max="240" value="60" required></label>
+      <button class="secondary" id="apply">Apply to all devices</button>
+    </form>
   </section>
 
   <button class="primary" id="toggle" disabled>Start</button>
@@ -87,9 +97,10 @@ function render(s) {
   } else {
     $('dot').className = s.device ? 'dot on' : 'dot wait';
     $('state').textContent = s.device ? 'Device connected' : 'Waiting for a device';
-    $('hint').textContent = s.device ? `Virtual monitor ${s.monitor} is on the device.` : 'Scan the code or open the address on your device. The first time, accept the certificate warning: it is yuxta\'s own.';
+    $('hint').textContent = s.device ? `Output ${s.monitor} is on the device.` : 'Scan the code or open the address on your device. The first time, accept the certificate warning: it is yuxta\'s own.';
     $('qr').innerHTML = s.qr;
     $('url').textContent = s.url;
+    $('video').textContent = s.video || '';
     $('stats').textContent = s.stats ? `Measured: ${s.stats}` : '';
   }
   if (!busy) { $('toggle').disabled = false; $('toggle').textContent = running ? 'Stop' : 'Start'; }
@@ -110,6 +121,20 @@ $('toggle').onclick = async () => {
   } catch (e) { showError(String(e)); }
   busy = false;
   refresh();
+};
+
+$('quality').onsubmit = async e => {
+  e.preventDefault();
+  showError('');
+  try {
+    const path = ['/api/quality', $('rate').value, $('scale').value, $('fps').value].join('/');
+    const r = await api(path, 'POST');
+    if (!r.ok) showError(r.error);
+    else {
+      $('apply').textContent = 'Request sent';
+      setTimeout(() => { $('apply').textContent = 'Apply to all devices'; }, 1500);
+    }
+  } catch (err) { showError(String(err)); }
 };
 
 $('check').onclick = async () => {

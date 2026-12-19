@@ -80,7 +80,12 @@ impl VirtualPointer {
             _ => (manager.create_virtual_pointer(state.seat.as_ref(), &qh, ()), layout_mapping(monitor, layout)?),
         };
         queue.roundtrip(&mut state)?;
-        Ok(Self { queue, state, pointer, mapping, keyboard: None, start: std::time::Instant::now(), _connection: connection })
+        let mut input = Self { queue, state, pointer, mapping, keyboard: None, start: std::time::Instant::now(), _connection: connection };
+        // Give a headless seat a keyboard before the first window takes focus.
+        if input.state.keyboard.is_some() && input.state.seat.is_some() && input.keyboard().is_ok() {
+            input.queue.roundtrip(&mut input.state)?;
+        }
+        Ok(input)
     }
 
     fn time(&self) -> u32 {

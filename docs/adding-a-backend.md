@@ -87,8 +87,8 @@ yuxta ipc native xrandr --query
 yuxta ipc native wmctrl -l
 ```
 
-The CLI collects output until the tool exits. Use the original tools directly
-for persistent subscriptions. One-shot D-Bus calls require `gdbus` and accept
+Use `yuxta ipc native -m -t subscribe '["window"]'` on Sway for streaming events.
+Other commands collect output until the tool exits. One-shot D-Bus calls require `gdbus` and accept
 its argument syntax. KWin scripts are unloaded after execution. Check KWin's
 journal for JavaScript errors, which KWin can log without failing the D-Bus call.
 

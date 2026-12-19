@@ -7,6 +7,7 @@
 pub mod automation;
 pub mod config;
 pub mod ipc;
+pub mod protocol;
 
 pub use config::Config;
 
@@ -221,17 +222,22 @@ pub struct GpuSurface {
     pub height: u32,
 }
 
-/// Carries video to the device and its requests back. Touch arrives on the
-/// channel the transport hands out when it starts.
-pub trait Transport {
-    /// Whether a device is connected now.
-    fn has_client(&self) -> bool;
-    /// Whether the device asked for a keyframe since the last call.
-    fn take_keyframe_request(&self) -> bool;
-    /// Sends `packet` to the device, if one is connected.
+/// Encoded media, independent of how the viewer was launched or paired.
+pub trait MediaSink {
+    /// The next keyframe will be encoded at this size.
+    fn set_size(&self, width: u32, height: u32);
     fn send_video(&self, packet: &Packet);
-    /// The device's latest latency report since the last call, if any.
+    /// 10 ms of interleaved stereo PCM, 48 kHz, signed 16-bit little endian.
+    fn send_audio(&self, presented_us: u64, pcm: &[u8]);
+}
+
+/// Viewer feedback. Device events and input use separate channels so the
+/// pointer can run independently of the encoder's frame clock.
+pub trait Transport: MediaSink {
+    fn has_client(&self) -> bool;
+    fn take_keyframe_request(&self) -> bool;
     fn take_latency(&self) -> Option<String>;
+    fn take_quality(&self) -> Option<protocol::Quality>;
 }
 
 /// Monotonic clock in microseconds, the clock screencopy timestamps use.

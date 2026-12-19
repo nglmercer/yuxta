@@ -66,7 +66,9 @@ impl Gui {
                 "monitor": s.monitor,
                 "url": s.url,
                 "qr": if s.url.is_empty() { String::new() } else { qr_svg(&s.url) },
-                "device": s.device == "connected",
+                "device": s.device != "none",
+                "mode":s.mode,
+                "video":s.video,
                 "stats": s.stats,
                 "desktop": desktop,
             }),
@@ -102,6 +104,14 @@ impl Gui {
             ("GET", "/api/status") => respond(stream, "200 OK", "application/json", &self.status().to_string()),
             ("POST", "/api/start") => {
                 let body = reply(self.start());
+                respond(stream, "200 OK", "application/json", &body.to_string())
+            }
+            ("POST", path) if path.starts_with("/api/quality/") => {
+                let body = reply((|| {
+                    let mut fields = path.trim_start_matches("/api/quality/").split('/');
+                    let mut number = || -> anyhow::Result<u32> { Ok(fields.next().context("missing quality setting")?.parse()?) };
+                    crate::session::quality(yuxta_core::protocol::Quality { bitrate_kbps: number()?, scale_percent: number()?, fps: number()? })
+                })());
                 respond(stream, "200 OK", "application/json", &body.to_string())
             }
             ("POST", "/api/stop") => {

@@ -1,5 +1,5 @@
-//! An optional wlr virtual keyboard. Build it only when a key arrives, so
-//! touch is still available on compositors without the keyboard protocol.
+//! An optional wlr virtual keyboard. Touch remains available on
+//! compositors without the keyboard protocol.
 
 use std::io::Write;
 use std::os::fd::AsFd;
