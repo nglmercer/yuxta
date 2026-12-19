@@ -141,16 +141,25 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
         device: yuxta_encode::DEFAULT_DEVICE.into(),
     };
     let mut encoder = H264::open_best(&settings)?;
-    let capture = pipeline::start(&monitor.name)?;
+    let capture = pipeline::start(&monitor.name, &mut encoder, true)?;
     let url = format!("https://{}/?t={token}", server.addr);
     session.url.clone_from(&url);
     session.write()?;
-    println!("Virtual monitor {} ready: {}x{} at {},{} ({:?} encoding).", monitor.name, monitor.width, monitor.height, monitor.x, monitor.y, encoder.kind());
+    println!(
+        "Virtual monitor {} ready: {}x{} at {},{} ({:?} encoding, {}).",
+        monitor.name,
+        monitor.width,
+        monitor.height,
+        monitor.x,
+        monitor.y,
+        encoder.kind(),
+        if capture.gpu { "frames stay on the GPU" } else { "frames through memory" }
+    );
     println!("\nOpen this on your tablet, or scan the code:\n\n  {url}\n");
     print_qr(&url);
     println!("The first time, the browser warns about the certificate: it is yuxta's own, made on this PC. Accept it to continue.");
     println!("Press Ctrl+C or run `yuxta down` to stop.");
-    let mut last: Option<pipeline::OwnedFrame> = None;
+    let mut last: Option<pipeline::Captured> = None;
     let mut alone_since: Option<Instant> = None;
     let mut connected = false;
     while !stop.load(Ordering::Relaxed) {
@@ -159,7 +168,7 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
                 println!("Device connected.");
                 (connected, alone_since) = (true, None);
                 if let Some(old) = last.take() {
-                    let _ = capture.recycle.send(old.data);
+                    let _ = capture.recycle.send(old.pixels);
                 }
                 capture.active.store(true, Ordering::Relaxed);
                 session.device = "connected".into();
@@ -197,19 +206,19 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
         match frame {
             Some(frame) => {
                 if server.has_client()
-                    && let Some(packet) = encoder.encode(frame.view())?
+                    && let Some(packet) = frame.encode(&mut encoder)?
                 {
                     server.send_video(&packet);
                 }
                 if let Some(old) = last.replace(frame) {
-                    let _ = capture.recycle.send(old.data);
+                    let _ = capture.recycle.send(old.pixels);
                 }
             }
             // A still monitor sends nothing new: answer a keyframe request with the last frame.
             None if wants_key => {
                 if let Some(frame) = last.as_mut() {
                     frame.presented_us = yuxta_core::now_us();
-                    if let Some(packet) = encoder.encode(frame.view())? {
+                    if let Some(packet) = frame.encode(&mut encoder)? {
                         server.send_video(&packet);
                     }
                 }

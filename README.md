@@ -67,21 +67,28 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 Measured, not estimated, on one machine: AMD Ryzen with Radeon Vega (Renoir) graphics, Mesa 26.3 VA-API, Hyprland 0.57, a 2000x1200 virtual monitor at 60 Hz, 20 Mbit/s, with a terminal printing the time every 10 ms so every frame changes. The device was Google Chrome on the same PC, without a window and decoding in software, reached over the local address; no tablet has been measured yet.
 
+With VA-API, frames never pass through the CPU: Hyprland copies each one into a GPU surface the encoder made, the GPU's video processor converts its colors, and the encoder reads it from there. Where that is not possible, frames go through memory instead, as the first table row shows.
+
+| What | Frames on the GPU (default) | Frames through memory (fallback) |
+| --- | --- | --- |
+| CPU of `yuxta`, streaming | 3 % of one core | 37 % of one core |
+| Extra CPU for Hyprland, streaming | about 15 % of one core | about 31 % of one core |
+| GPU busy, streaming | 91 % | 96 % |
+| Captured to encoded | 13.0 ms p50, 19.5 ms p95 | 19.0 ms p50, 23.7 ms p95 |
+| Frames per second | 59.1, none dropped | 58.3, none dropped |
+
 | What | Result |
 | --- | --- |
-| Capture | 59.5 frames/s |
-| Encoding, VA-API | 60.0 frames/s, 9.5 ms p50, 11.0 ms p95 per frame, none dropped |
-| Encoding, libx264 fallback | 59.9 frames/s, 6.7 ms p50, 8.6 ms p95, about one CPU core |
-| Captured to encoded | 16.6 ms p50, 21.6 ms p95 |
-| Captured to arrived on the device | 22.5 ms p50 |
-| Captured to drawn on the device | 64 to 69 ms p50, 80 to 82 ms p95 |
-| CPU of `yuxta`, streaming | 45 % of one core (6 % with no device) |
-| CPU of the whole system, streaming | 46 % of 12 threads, most of it the browser decoding in software (18 % before) |
-| GPU busy, streaming | 76 % (69 % before; the desktop itself keeps it busy, so this reading is noisy) |
+| Captured to arrived on the device | 23 ms p50 |
+| Captured to drawn on the device | 39 to 44 ms p50, 52 to 75 ms p95 |
+| CPU of `yuxta` with the session open and no device | 0 % (nothing is captured) |
+| Encoding, libx264 fallback without VA-API | 59.9 frames/s, about one CPU core |
+
+The GPU reading is coarse: this desktop alone keeps it 56 % busy with the same terminal running.
 
 How it is measured: the device keeps its clock in step with the server's over the WebSocket, and for every frame takes the time it was drawn minus the time Hyprland presented that frame on the virtual monitor. It sends the median and 95th percentile every 5 s, and `yuxta status` shows the latest. This leaves out the time before Hyprland presents the frame and the time the device's own screen takes to show it.
 
-Here two thirds of the time went to software decoding in the browser. A tablet that decodes H.264 in hardware should land well below the 80 ms target, but that is not measured yet. To measure it on yours: run `yuxta up`, open the address on the tablet, move something on the virtual monitor, and run `yuxta status`. If the device cannot keep up, it skips to the next keyframe instead of falling further behind.
+Here about half the time went to software decoding in the browser. A tablet that decodes H.264 in hardware should land well below the 80 ms target, but that is not measured yet. To measure it on yours: run `yuxta up`, open the address on the tablet, move something on the virtual monitor, and run `yuxta status`. If the device cannot keep up, it skips to the next keyframe instead of falling further behind.
 
 ## Known limitations
 

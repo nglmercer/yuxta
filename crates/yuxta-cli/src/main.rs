@@ -37,6 +37,9 @@ enum Command {
         /// Use x264 instead of VA-API
         #[arg(long)]
         software: bool,
+        /// Copy frames through memory even when they could stay on the GPU
+        #[arg(long)]
+        memory: bool,
         #[command(flatten)]
         monitor: UpArgs,
     },
@@ -101,8 +104,8 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Doctor => doctor::run(),
         Command::Up(args) => report(Config::load().and_then(|c| args.apply(c)).and_then(|c| session::up(&c))),
-        Command::Record { file, seconds, software, monitor } => {
-            report(Config::load().and_then(|c| monitor.apply(c)).and_then(|c| record::record(&c, &file, seconds, software)))
+        Command::Record { file, seconds, software, memory, monitor } => {
+            report(Config::load().and_then(|c| monitor.apply(c)).and_then(|c| record::record(&c, &file, seconds, software, memory)))
         }
         Command::Down => report(Config::load().and_then(|c| session::down(&c))),
         Command::Pair => report(session::pair()),

@@ -1,27 +1,51 @@
 //! Capture on its own thread, encoding on the caller's: while one frame is
 //! encoded the next is already being captured. When the encoder falls
 //! behind, older frames are dropped and only the newest waits.
+//!
+//! With VA-API the compositor copies frames straight into the encoder's GPU
+//! surfaces and no pixel passes through the CPU; otherwise frames come
+//! through shared memory.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 
 use anyhow::Context as _;
 use yuxta_capture::Screencopy;
-use yuxta_core::{CaptureBackend, Frame, PixelFormat};
+use yuxta_core::{CaptureBackend, EncoderBackend, Frame, Packet, PixelFormat};
+use yuxta_encode::{H264, Kind};
 
-/// A captured frame copied out of the compositor's buffer.
-pub struct OwnedFrame {
+/// Where a captured frame's pixels are.
+pub enum Pixels {
+    /// Copied out of the compositor's shared-memory buffer.
+    Memory(Vec<u8>),
+    /// In the encoder's GPU surface with this index.
+    Gpu(usize),
+}
+
+pub struct Captured {
+    pub pixels: Pixels,
     pub width: u32,
     pub height: u32,
     pub stride: u32,
     pub format: PixelFormat,
     pub presented_us: u64,
-    pub data: Vec<u8>,
 }
 
-impl OwnedFrame {
-    pub fn view(&self) -> Frame<'_> {
-        Frame { width: self.width, height: self.height, stride: self.stride, format: self.format, data: &self.data, presented_us: self.presented_us }
+impl Captured {
+    pub fn encode(&self, encoder: &mut H264) -> anyhow::Result<Option<Packet>> {
+        match &self.pixels {
+            Pixels::Memory(data) => encoder.encode(Frame {
+                width: self.width,
+                height: self.height,
+                stride: self.stride,
+                format: self.format,
+                data,
+                presented_us: self.presented_us,
+            }),
+            Pixels::Gpu(index) => encoder.encode_surface(*index, self.presented_us),
+        }
     }
 }
 
@@ -34,72 +58,98 @@ const QUEUE: usize = 1;
 const BUFFERS: usize = 4;
 
 pub struct Capture {
-    pub frames: Receiver<anyhow::Result<OwnedFrame>>,
+    pub frames: Receiver<anyhow::Result<Captured>>,
     /// Give buffers back here once encoded, so no frame allocates.
-    pub recycle: SyncSender<Vec<u8>>,
-    pub dropped: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub recycle: SyncSender<Pixels>,
+    pub dropped: Arc<AtomicUsize>,
     /// Capture only while true: nobody watching costs the compositor and
     /// us nothing. Off at the start.
-    pub active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub active: Arc<AtomicBool>,
+    /// Whether frames go through the GPU only.
+    pub gpu: bool,
     _thread: JoinHandle<()>,
 }
 
-pub fn start(output: &str) -> anyhow::Result<Capture> {
-    let mut screencopy = Screencopy::connect(output)?;
-    let (tx, frames) = sync_channel(QUEUE);
-    let (recycle, spare) = sync_channel::<Vec<u8>>(BUFFERS);
-    for _ in 0..BUFFERS {
-        recycle.send(Vec::new()).context("preparing frame buffers")?;
+/// Has the compositor copy into `encoder`'s GPU surfaces.
+fn gpu_path(screencopy: &mut Screencopy, encoder: &mut H264) -> anyhow::Result<()> {
+    let (fourcc, width, height) = screencopy.gpu_format()?;
+    let surfaces = encoder.gpu_surfaces(fourcc, BUFFERS)?;
+    if surfaces.first().is_some_and(|s| (s.width, s.height) != (width, height)) {
+        anyhow::bail!("the monitor is {width}x{height} but the encoder is not");
     }
-    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let dropped_count = std::sync::Arc::clone(&dropped);
+    screencopy.use_gpu(surfaces)
+}
+
+pub fn start(output: &str, encoder: &mut H264, allow_gpu: bool) -> anyhow::Result<Capture> {
+    let mut screencopy = Screencopy::connect(output)?;
+    let gpu = allow_gpu
+        && encoder.kind() == Kind::Vaapi
+        && gpu_path(&mut screencopy, encoder)
+            .inspect_err(|e| eprintln!("yuxta: GPU capture is not available ({e:#}); frames go through memory instead"))
+            .is_ok();
+    let (tx, frames) = sync_channel(QUEUE);
+    let (recycle, spare) = sync_channel::<Pixels>(BUFFERS);
+    for i in 0..BUFFERS {
+        recycle.send(if gpu { Pixels::Gpu(i) } else { Pixels::Memory(Vec::new()) }).context("preparing frame buffers")?;
+    }
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let dropped_count = Arc::clone(&dropped);
     let recycle_own = recycle.clone();
-    let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let active_own = std::sync::Arc::clone(&active);
+    let active = Arc::new(AtomicBool::new(false));
+    let active_own = Arc::clone(&active);
     let thread = std::thread::Builder::new()
         .name("yuxta-capture".into())
         .spawn(move || run(&mut screencopy, &tx, &spare, &recycle_own, &dropped_count, &active_own))
         .context("starting the capture thread")?;
-    Ok(Capture { frames, recycle, dropped, active, _thread: thread })
+    Ok(Capture { frames, recycle, dropped, active, gpu, _thread: thread })
+}
+
+fn capture(screencopy: &mut Screencopy, pixels: Pixels) -> anyhow::Result<Captured> {
+    match pixels {
+        Pixels::Gpu(index) => {
+            let presented_us = screencopy.next_gpu_frame(index)?;
+            Ok(Captured { pixels: Pixels::Gpu(index), width: 0, height: 0, stride: 0, format: PixelFormat::Xrgb8888, presented_us })
+        }
+        Pixels::Memory(mut data) => {
+            let mut info = None;
+            screencopy.next_frame(&mut |f| {
+                data.clear();
+                data.extend_from_slice(&f.data[..f.stride as usize * f.height as usize]);
+                info = Some((f.width, f.height, f.stride, f.format, f.presented_us));
+                Ok(())
+            })?;
+            let (width, height, stride, format, presented_us) = info.context("capture returned no frame")?;
+            Ok(Captured { pixels: Pixels::Memory(data), width, height, stride, format, presented_us })
+        }
+    }
 }
 
 fn run(
     screencopy: &mut Screencopy,
-    tx: &SyncSender<anyhow::Result<OwnedFrame>>,
-    spare: &Receiver<Vec<u8>>,
-    recycle: &SyncSender<Vec<u8>>,
-    dropped: &std::sync::atomic::AtomicUsize,
-    active: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tx: &SyncSender<anyhow::Result<Captured>>,
+    spare: &Receiver<Pixels>,
+    recycle: &SyncSender<Pixels>,
+    dropped: &AtomicUsize,
+    active: &Arc<AtomicBool>,
 ) {
     loop {
-        if !active.load(std::sync::atomic::Ordering::Relaxed) {
-            while !active.load(std::sync::atomic::Ordering::Relaxed) {
-                if std::sync::Arc::strong_count(active) == 1 {
+        if !active.load(Ordering::Relaxed) {
+            while !active.load(Ordering::Relaxed) {
+                if Arc::strong_count(active) == 1 {
                     return;
                 }
                 std::thread::sleep(PAUSED_POLL);
             }
             screencopy.refresh();
         }
-        let Ok(mut data) = spare.recv() else { return };
-        let mut owned = None;
-        let got = screencopy.next_frame(&mut |f| {
-            data.clear();
-            data.extend_from_slice(&f.data[..f.stride as usize * f.height as usize]);
-            owned = Some((f.width, f.height, f.stride, f.format, f.presented_us));
-            Ok(())
-        });
-        let item = match (got, owned) {
-            (Ok(()), Some((width, height, stride, format, presented_us))) => Ok(OwnedFrame { width, height, stride, format, presented_us, data }),
-            (Err(e), _) => Err(e),
-            (Ok(()), None) => Err(anyhow::anyhow!("capture returned no frame")),
-        };
+        let Ok(pixels) = spare.recv() else { return };
+        let item = capture(screencopy, pixels);
         let failed = item.is_err();
         match tx.try_send(item) {
             Ok(()) => {}
             Err(TrySendError::Full(Ok(frame))) => {
-                dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let _ = recycle.send(frame.data);
+                dropped.fetch_add(1, Ordering::Relaxed);
+                let _ = recycle.send(frame.pixels);
             }
             Err(TrySendError::Full(Err(e))) => {
                 let _ = tx.send(Err(e));

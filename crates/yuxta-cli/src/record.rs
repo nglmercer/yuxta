@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use yuxta_core::{Config, DisplayBackend, EncoderBackend};
+use yuxta_core::{Config, DisplayBackend};
 use yuxta_encode::{H264, Kind, Settings};
 use yuxta_hyprland::Hyprland;
 
@@ -26,12 +26,10 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted.get(((sorted.len() as f64 - 1.0) * p).round() as usize).copied().unwrap_or(f64::NAN)
 }
 
-pub fn record(config: &Config, file: &Path, seconds: u64, software: bool) -> anyhow::Result<()> {
+pub fn record(config: &Config, file: &Path, seconds: u64, software: bool, memory: bool) -> anyhow::Result<()> {
     let display = Hyprland::connect()?;
     let monitor = display.create(&config.monitor())?;
     let result = (|| {
-        let capture = pipeline::start(&monitor.name)?;
-        capture.active.store(true, std::sync::atomic::Ordering::Relaxed);
         let settings = Settings {
             width: monitor.width,
             height: monitor.height,
@@ -40,21 +38,31 @@ pub fn record(config: &Config, file: &Path, seconds: u64, software: bool) -> any
             device: yuxta_encode::DEFAULT_DEVICE.into(),
         };
         let mut encoder = if software { H264::open(Kind::X264, &settings)? } else { H264::open_best(&settings)? };
-        println!("Recording {} ({}x{}) with {:?} for {seconds} s into {}.", monitor.name, monitor.width, monitor.height, encoder.kind(), file.display());
+        let capture = pipeline::start(&monitor.name, &mut encoder, !memory)?;
+        capture.active.store(true, std::sync::atomic::Ordering::Relaxed);
+        println!(
+            "Recording {} ({}x{}) with {:?}, {}, for {seconds} s into {}.",
+            monitor.name,
+            monitor.width,
+            monitor.height,
+            encoder.kind(),
+            if capture.gpu { "frames on the GPU" } else { "frames through memory" },
+            file.display()
+        );
         let mut out = std::io::BufWriter::new(std::fs::File::create(file).with_context(|| format!("creating {}", file.display()))?);
         let (mut encode_ms, mut latency_ms, mut bytes, mut keyframes) = (Vec::new(), Vec::new(), 0usize, 0usize);
         let (start, cpu_start) = (Instant::now(), cpu_seconds());
         while start.elapsed() < Duration::from_secs(seconds) {
             let frame = capture.frames.recv().context("the capture thread stopped")??;
             let t = Instant::now();
-            if let Some(p) = encoder.encode(frame.view())? {
+            if let Some(p) = frame.encode(&mut encoder)? {
                 encode_ms.push(t.elapsed().as_secs_f64() * 1000.0);
                 latency_ms.push(yuxta_core::now_us().saturating_sub(p.presented_us) as f64 / 1000.0);
                 bytes += p.data.len();
                 keyframes += usize::from(p.keyframe);
                 out.write_all(&p.data)?;
             }
-            let _ = capture.recycle.send(frame.data);
+            let _ = capture.recycle.send(frame.pixels);
         }
         out.flush()?;
         let (secs, cpu) = (start.elapsed().as_secs_f64(), cpu_seconds() - cpu_start);

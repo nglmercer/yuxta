@@ -111,6 +111,21 @@ pub trait InputBackend {
     fn send(&mut self, event: InputEvent) -> anyhow::Result<()>;
 }
 
+/// A picture in GPU memory, shared as a DMA-BUF: the encoder makes it, the
+/// capture has the compositor copy each frame into it, and the pixels never
+/// pass through the CPU. One plane, packed RGB.
+#[derive(Debug)]
+pub struct GpuSurface {
+    pub fd: std::os::fd::OwnedFd,
+    /// DRM fourcc, such as `XR24`.
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub offset: u32,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Carries video to the device and its requests back. Touch arrives on the
 /// channel the transport hands out when it starts.
 pub trait Transport {

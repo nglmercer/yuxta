@@ -59,3 +59,7 @@ When the device falls behind, packets are dropped and nothing is sent until the 
 `wlr-virtual-pointer` version 2 creates a pointer tied to the virtual monitor's `wl_output`, so absolute positions land on it and nowhere else. With version 1 the position is mapped into the monitor's rectangle of the whole layout. The pointer runs on its own thread so a touch never waits for a frame to encode.
 
 Gestures in the web client: a tap is a left click, holding still for 500 ms is a right click, moving more than 10 px with one finger drags with the left button held, two fingers scroll. On Hyprland, moving a tiled window still takes the modifier drag (Super and drag); a drag moves windows that draw their own title bar.
+
+## Frames on the GPU
+
+With VA-API the encoder makes four RGB surfaces on the GPU and shares them as DMA-BUFs. The capture wraps them in `wl_buffer`s through `zwp_linux_dmabuf_v1`, and `wlr-screencopy` has Hyprland copy each frame into one of them on the GPU. `scale_vaapi` turns the surface into NV12 on the GPU's video processor, and `h264_vaapi` encodes that. No pixel passes through the CPU. If the compositor offers no GPU buffer for the output, refuses the surfaces, or the encoder is libx264, frames come through shared memory and are converted with libswscale, as before.

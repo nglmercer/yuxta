@@ -7,12 +7,14 @@
 //! parameter sets repeated on every keyframe, which a browser's
 //! `VideoDecoder` reads without an `avcC` description.
 
+mod gpu;
+
 use std::ffi::{CStr, CString};
 use std::ptr;
 
 use anyhow::{Context as _, bail};
 use ffmpeg_sys_next as ff;
-use yuxta_core::{EncoderBackend, Frame, Packet, PixelFormat};
+use yuxta_core::{EncoderBackend, Frame, GpuSurface, Packet, PixelFormat};
 
 /// Which encoder runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +79,8 @@ pub struct H264 {
     sws: *mut ff::SwsContext,
     sws_from: Option<ff::AVPixelFormat>,
     keyframe_next: bool,
+    /// The zero-copy path, once [`H264::gpu_surfaces`] set it up.
+    gpu: Option<gpu::Gpu>,
 }
 
 // SAFETY: the encoder owns every FFmpeg object it points to and is only used from one thread at a time.
@@ -102,6 +106,7 @@ impl H264 {
             sws: ptr::null_mut(),
             sws_from: None,
             keyframe_next: true,
+            gpu: None,
         };
         // SAFETY: every pointer is checked after allocation, and Drop frees whatever was set.
         unsafe { e.init(s)? };
@@ -139,6 +144,11 @@ impl H264 {
             c.gop_size = fps;
             c.max_b_frames = 0;
             c.flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;
+            // Said in the stream, so the browser decodes the colors the way they were encoded.
+            c.colorspace = ff::AVColorSpace::AVCOL_SPC_BT709;
+            c.color_primaries = ff::AVColorPrimaries::AVCOL_PRI_BT709;
+            c.color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            c.color_range = ff::AVColorRange::AVCOL_RANGE_MPEG;
             let mut opts: *mut ff::AVDictionary = ptr::null_mut();
             let picture_format = match self.kind {
                 Kind::Vaapi => {
@@ -189,6 +199,71 @@ impl H264 {
         self.kind
     }
 
+    /// Sets up the zero-copy path: `count` surfaces on the GPU, in the
+    /// compositor's `fourcc`, for [`H264::encode_surface`]. VA-API only.
+    pub fn gpu_surfaces(&mut self, fourcc: u32, count: usize) -> anyhow::Result<Vec<GpuSurface>> {
+        if self.kind != Kind::Vaapi {
+            bail!("only VA-API encodes straight from GPU surfaces");
+        }
+        // SAFETY: reading the size of our own open encoder.
+        let (w, h) = unsafe { ((*self.ctx).width as u32, (*self.ctx).height as u32) };
+        self.gpu = None;
+        // SAFETY: the device stays open for as long as the encoder, which owns the result.
+        let (gpu, surfaces) = unsafe { gpu::Gpu::new(self.device, fourcc, w, h, count)? };
+        self.gpu = Some(gpu);
+        Ok(surfaces)
+    }
+
+    /// Encodes GPU surface `index` once the compositor has copied a frame
+    /// into it.
+    pub fn encode_surface(&mut self, index: usize, presented_us: u64) -> anyhow::Result<Option<Packet>> {
+        let pts = i64::try_from(presented_us)?;
+        let gpu = self.gpu.as_mut().context("the GPU path is not set up")?;
+        // SAFETY: the converted frame is ours until the next conversion, and the encoder takes its own reference.
+        unsafe {
+            gpu.convert(index, pts)?;
+            let out = gpu.out;
+            (*out).pts = pts;
+            (*out).pict_type = self.next_picture_type();
+            check(ff::avcodec_send_frame(self.ctx, out), "encoding")?;
+            self.receive()
+        }
+    }
+
+    fn next_picture_type(&mut self) -> ff::AVPictureType {
+        if std::mem::take(&mut self.keyframe_next) { ff::AVPictureType::AV_PICTURE_TYPE_I } else { ff::AVPictureType::AV_PICTURE_TYPE_NONE }
+    }
+
+    /// Collects what the encoder has ready: one packet per frame sent.
+    unsafe fn receive(&mut self) -> anyhow::Result<Option<Packet>> {
+        let mut out: Option<Packet> = None;
+        // SAFETY: the packet is ours, and each one received is unreferenced before the next.
+        unsafe {
+            loop {
+                let r = ff::avcodec_receive_packet(self.ctx, self.packet);
+                if r == ff::AVERROR(ff::EAGAIN) || r == ff::AVERROR_EOF {
+                    break;
+                }
+                check(r, "reading an encoded packet")?;
+                let p = &*self.packet;
+                let data = std::slice::from_raw_parts(p.data, usize::try_from(p.size)?);
+                match &mut out {
+                    // More than one packet for one frame: keep them together.
+                    Some(prev) => prev.data.extend_from_slice(data),
+                    None => {
+                        out = Some(Packet {
+                            data: data.to_vec(),
+                            keyframe: p.flags & ff::AV_PKT_FLAG_KEY != 0,
+                            presented_us: u64::try_from(p.pts).unwrap_or_default(),
+                        })
+                    }
+                }
+                ff::av_packet_unref(self.packet);
+            }
+        }
+        Ok(out)
+    }
+
     /// Converts `frame` into the picture, in place.
     unsafe fn convert(&mut self, frame: &Frame<'_>) -> anyhow::Result<()> {
         unsafe {
@@ -213,6 +288,8 @@ impl H264 {
                 if self.sws.is_null() {
                     bail!("cannot convert {from:?} pictures");
                 }
+                let bt709 = ff::sws_getCoefficients(ff::SWS_CS_ITU709);
+                ff::sws_setColorspaceDetails(self.sws, bt709, 1, bt709, 0, 0, 1 << 16, 1 << 16);
                 self.sws_from = Some(from);
             }
             check(ff::av_frame_make_writable(self.picture), "reusing the picture")?;
@@ -235,8 +312,7 @@ impl EncoderBackend for H264 {
         unsafe {
             self.convert(&frame)?;
             let pts = i64::try_from(frame.presented_us)?;
-            let keyframe = std::mem::take(&mut self.keyframe_next);
-            let pict_type = if keyframe { ff::AVPictureType::AV_PICTURE_TYPE_I } else { ff::AVPictureType::AV_PICTURE_TYPE_NONE };
+            let pict_type = self.next_picture_type();
             let sent = match self.kind {
                 Kind::Vaapi => {
                     let mut hw = ff::av_frame_alloc();
@@ -260,29 +336,7 @@ impl EncoderBackend for H264 {
                 }
             };
             sent?;
-            let mut out: Option<Packet> = None;
-            loop {
-                let r = ff::avcodec_receive_packet(self.ctx, self.packet);
-                if r == ff::AVERROR(ff::EAGAIN) || r == ff::AVERROR_EOF {
-                    break;
-                }
-                check(r, "reading an encoded packet")?;
-                let p = &*self.packet;
-                let data = std::slice::from_raw_parts(p.data, usize::try_from(p.size)?);
-                match &mut out {
-                    // More than one packet for one frame: keep them together.
-                    Some(prev) => prev.data.extend_from_slice(data),
-                    None => {
-                        out = Some(Packet {
-                            data: data.to_vec(),
-                            keyframe: p.flags & ff::AV_PKT_FLAG_KEY != 0,
-                            presented_us: u64::try_from(p.pts).unwrap_or_default(),
-                        })
-                    }
-                }
-                ff::av_packet_unref(self.packet);
-            }
-            Ok(out)
+            self.receive()
         }
     }
 
@@ -295,6 +349,7 @@ impl Drop for H264 {
     fn drop(&mut self) {
         // SAFETY: each free function accepts null and nulls the pointer it is given.
         unsafe {
+            self.gpu = None;
             ff::sws_freeContext(self.sws);
             ff::av_frame_free(&mut self.picture);
             ff::av_packet_free(&mut self.packet);
@@ -343,6 +398,29 @@ mod tests {
     #[test]
     fn x264_encodes_every_frame_at_once() {
         encodes_every_frame_at_once(Kind::X264);
+    }
+
+    #[test]
+    fn vaapi_encodes_straight_from_shared_gpu_surfaces() {
+        if !std::path::Path::new(DEFAULT_DEVICE).exists() {
+            eprintln!("skipped: no GPU render node at {DEFAULT_DEVICE}");
+            return;
+        }
+        let s = Settings { width: 320, height: 240, fps: 30, bitrate_kbps: 1000, device: DEFAULT_DEVICE.into() };
+        let mut e = H264::open(Kind::Vaapi, &s).unwrap();
+        let surfaces = e.gpu_surfaces(u32::from_le_bytes(*b"XR24"), 3).unwrap();
+        assert_eq!(surfaces.len(), 3);
+        for g in &surfaces {
+            assert_eq!((g.width, g.height, g.fourcc), (320, 240, u32::from_le_bytes(*b"XR24")));
+            assert!(g.stride >= 320 * 4);
+        }
+        for n in 0..6u64 {
+            let p = e.encode_surface(n as usize % 3, n * 33_333).unwrap().unwrap_or_else(|| panic!("surface frame {n} gave no packet right away"));
+            assert_eq!(p.keyframe, n == 0);
+            assert_eq!(p.presented_us, n * 33_333);
+        }
+        e.request_keyframe();
+        assert!(e.encode_surface(0, 300_000).unwrap().unwrap().keyframe);
     }
 
     #[test]
