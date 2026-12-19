@@ -253,7 +253,7 @@ Device connected. <span class="caret"></span></pre>
         <div class="flow"><span>Hyprland</span><em>to</em><span class="gpu">GPU surface</span><em>to</em><span>H.264</span></div>
       </div>
       <h2 class="small">Frames stay on the GPU.</h2>
-      <p>Hyprland copies each frame into a surface the encoder made, so the CPU barely notices. With no device connected, nothing is captured at all.</p>
+      <p>Hyprland copies each frame into a surface the encoder made, so the CPU barely notices. When the screen stops, text sharpens in under half a second, and with no device connected nothing is captured at all.</p>
     </article>
   </section>
 
@@ -293,11 +293,11 @@ Device connected. <span class="caret"></span></pre>
   <section class="facts" id="numbers">
     <div class="panel fact-panel">
       <h2>Measured, <span class="tint">not estimated.</span></h2>
-      <p>On an AMD Ryzen with Radeon Vega graphics, a 2000x1200 virtual monitor at 60 Hz and 20 Mbit/s, with every frame changing.</p>
+      <p>On an AMD Ryzen with Radeon Vega graphics, a 2000x1200 virtual monitor at 60 Hz and 20 Mbit/s, shown in Chrome on the same PC.</p>
       <dl class="numbers">
-        <div><dt>CPU of yuxta while streaming</dt><dd>3 %</dd></div>
-        <div><dt>Captured to encoded, p50</dt><dd>13.0 ms</dd></div>
-        <div><dt>Frames per second</dt><dd>59.1</dd></div>
+        <div><dt>CPU of yuxta, every frame changing</dt><dd>4 %</dd></div>
+        <div><dt>Captured to drawn, p50</dt><dd>12.2 ms</dd></div>
+        <div><dt>CPU with a still monitor</dt><dd>0.5 %</dd></div>
         <div><dt>With no device connected</dt><dd>0 % CPU</dd></div>
       </dl>
     </div>

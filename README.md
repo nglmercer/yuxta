@@ -85,13 +85,20 @@ With VA-API, frames never pass through the CPU: Hyprland copies each one into a 
 | Captured to arrived on the device | 23 ms p50 |
 | Captured to drawn on the device | 39 to 44 ms p50, 52 to 75 ms p95 |
 | CPU of `yuxta` with the session open and no device | 0 % (nothing is captured) |
+| CPU of `yuxta` with a device and a still monitor | 0.5 % of one core, 54 KiB/s sent |
 | Encoding, libx264 fallback without VA-API | 59.9 frames/s, about one CPU core |
 
 The GPU reading is coarse: this desktop alone keeps it 56 % busy with the same terminal running.
 
 How it is measured: the device keeps its clock in step with the server's over the WebSocket, and for every frame takes the time it was drawn minus the time Hyprland presented that frame on the virtual monitor. It sends the median and 95th percentile every 5 s, and `yuxta status` shows the latest. This leaves out the time before Hyprland presents the frame and the time the device's own screen takes to show it.
 
-Here about half the time went to software decoding in the browser.
+Here about half the time went to software decoding in the browser. With Google Chrome in a window on the same PC instead, after the changes below, captured to drawn was 12.2 ms p50 and 16.8 ms p95 over 300 frames, with `yuxta` at 4 % of one core.
+
+### A still monitor stays sharp
+
+Every frame gets the same share of the bitrate, so a keyframe, or the last frame of a scroll, comes out soft, and a still monitor sends nothing after it to fix that. Once the monitor has been still for 50 ms after a keyframe or a big change, Yuxta encodes the last picture again 20 times, each pass correcting what the one before got wrong, then stops. The GPU makes a 64x40 thumbnail of every picture to tell a big change from a small one (a cursor, a typed letter, which a frame already draws sharply) or from a redraw of the same pixels, which Hyprland reports every 1.5 s while a blurred layer is on screen.
+
+Measured with a terminal full of small text at 2000x1200 and 20 Mbit/s, comparing what Chrome drew with the monitor itself: 38.7 dB without these passes, 51.9 dB with them. The passes are not new frames, so they are left out of the latency figures.
 
 On a real tablet over Wi-Fi, `yuxta status` reported, over 36 frames: captured to drawn 47.8 ms p50 and 132.2 ms p95, captured to arrived 26.6 ms p50, and a 14.0 ms network round trip. 36 frames is a short sample, so treat the p95 as rough. To measure it on yours: run `yuxta up`, open the address on the tablet, move something on the virtual monitor, and run `yuxta status`. If the device cannot keep up, it skips to the next keyframe instead of falling further behind.
 
