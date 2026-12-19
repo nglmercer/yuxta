@@ -99,7 +99,14 @@ impl DisplayBackend for Sway {
 
     fn remove(&self, name: &str) -> anyhow::Result<()> {
         if self.monitors()?.iter().any(|m| m.name == name) {
-            swaymsg(&["output", name, "unplug"])?;
+            // `unplug` exists since Sway 1.8; 1.7 only accepts `disable`,
+            // and even then its headless outputs stay active, so verify.
+            if let Err(unplug) = swaymsg(&["output", name, "unplug"]) {
+                swaymsg(&["output", name, "disable"]).with_context(|| format!("{unplug}; output {name} disable failed too"))?;
+                if self.monitors()?.iter().any(|m| m.name == name) {
+                    bail!("Sway too old to remove headless outputs (needs 1.8+): {name} stays until the session ends");
+                }
+            }
         }
         Ok(())
     }
