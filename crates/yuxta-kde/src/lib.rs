@@ -7,7 +7,7 @@
 //! nothing behind.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
@@ -15,7 +15,8 @@ use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle, WEnum};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input as fake_input;
 use wayland_protocols_plasma::screencast::v1::client::{zkde_screencast_stream_unstable_v1 as stream_v1, zkde_screencast_unstable_v1 as screencast_v1};
-use yuxta_core::{Button, DisplayBackend, InputBackend, InputEvent, Monitor, MonitorSpec};
+use yuxta_capture::PipeWireCapture;
+use yuxta_core::{Button, CaptureBackend, DisplayBackend, InputBackend, InputEvent, Monitor, MonitorSpec};
 
 /// The interfaces yuxta asks KWin for, as the desktop file lists them.
 const INTERFACES: &str = "zkde_screencast_unstable_v1;org_kde_kwin_fake_input;";
@@ -33,6 +34,8 @@ const BTN_RIGHT: u32 = 0x111;
 /// How long KWin may take to make or remove the monitor.
 const SETTLE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
+/// How often the idle connection to KWin reads what KWin sent.
+const DRAIN_EVERY: Duration = Duration::from_secs(2);
 
 /// Whether this process runs inside a KDE Plasma session.
 pub fn in_session() -> bool {
@@ -121,7 +124,7 @@ fn not_offered(interface: &str) -> anyhow::Error {
 type Stream = (String, stream_v1::ZkdeScreencastStreamUnstableV1, u32);
 
 pub struct Kde {
-    inner: Mutex<(Session, Vec<Stream>)>,
+    inner: Arc<Mutex<(Session, Vec<Stream>)>>,
 }
 
 impl Kde {
@@ -132,7 +135,22 @@ impl Kde {
         if let Err(e) = ensure_desktop_file() {
             eprintln!("yuxta: could not write the desktop file KWin needs: {e:#}");
         }
-        Ok(Self { inner: Mutex::new((Session::connect()?, Vec::new())) })
+        let inner = Arc::new(Mutex::new((Session::connect()?, Vec::new())));
+        // KWin keeps sending output changes: read them, or they pile up until KWin drops the connection and the monitor with it.
+        let weak = Arc::downgrade(&inner);
+        std::thread::Builder::new()
+            .name("yuxta-kwin".into())
+            .spawn(move || {
+                while let Some(inner) = weak.upgrade() {
+                    if inner.lock().unwrap().0.roundtrip().is_err() {
+                        return;
+                    }
+                    drop(inner);
+                    std::thread::sleep(DRAIN_EVERY);
+                }
+            })
+            .context("starting the KWin thread")?;
+        Ok(Self { inner })
     }
 }
 
@@ -183,8 +201,9 @@ impl DisplayBackend for Kde {
         Ok(inner.0.state.monitors())
     }
 
-    fn pipewire_node(&self) -> Option<u32> {
-        self.inner.lock().unwrap().1.last().map(|(_, _, node)| *node)
+    fn capture(&self, monitor: &Monitor, fps: u32) -> Option<anyhow::Result<Box<dyn CaptureBackend + Send>>> {
+        let node = self.inner.lock().unwrap().1.iter().find(|(n, _, _)| *n == monitor.name).map(|(_, _, node)| *node)?;
+        Some(PipeWireCapture::connect(node, monitor.width, monitor.height, fps).map(|c| Box::new(c) as Box<dyn CaptureBackend + Send>))
     }
 
     fn input(&self, monitor: &Monitor) -> Option<anyhow::Result<Box<dyn InputBackend + Send>>> {
