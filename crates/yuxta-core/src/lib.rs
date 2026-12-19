@@ -40,11 +40,23 @@ pub trait DisplayBackend {
     fn monitors(&self) -> anyhow::Result<Vec<Monitor>>;
 }
 
-/// One captured frame, tightly packed.
+/// Pixel layout of a captured frame, named as Wayland names them
+/// (`Xrgb8888` is B, G, R, X in memory on little-endian machines).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelFormat {
+    Xrgb8888,
+    Argb8888,
+    Xbgr8888,
+    Abgr8888,
+}
+
+/// One captured frame.
 pub struct Frame<'a> {
     pub width: u32,
     pub height: u32,
+    /// Bytes from the start of one row to the next.
     pub stride: u32,
+    pub format: PixelFormat,
     pub data: &'a [u8],
     /// Microseconds on the monotonic clock when the compositor presented it.
     pub presented_us: u64,

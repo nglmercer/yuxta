@@ -18,7 +18,7 @@ InputBackend    touch from the browser, mapped to the virtual monitor only
 |---|---|---|
 | `yuxta-core` | Shared types, the traits and the configuration | Done |
 | `yuxta-hyprland` | `DisplayBackend` for Hyprland through `hyprctl` | Creates, lays out and removes the monitor |
-| `yuxta-capture` | `CaptureBackend` | Not started |
+| `yuxta-capture` | `CaptureBackend` through wlr-screencopy (shared memory) | Done; measured 59.5 fps at 2000x1200 on Hyprland 0.57 |
 | `yuxta-encode` | `EncoderBackend` | Not started |
 | `yuxta-transport` | Web server and stream to the browser | Not started |
 | `yuxta-input` | `InputBackend` | Not started |
