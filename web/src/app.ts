@@ -215,7 +215,7 @@ function connect(): void {
       return;
     }
     if (event.code === 4002) {
-      show("Another device is already connected.");
+      show("Another device took over. Reload this page to take it back.");
       return;
     }
     show("Reconnecting...");

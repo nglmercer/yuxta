@@ -23,10 +23,15 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How often `yuxta up` checks whether it was asked to stop.
 const TICK: Duration = Duration::from_millis(100);
 
-#[derive(Debug, PartialEq, Eq)]
+/// What `yuxta up` publishes for `yuxta down`, `pair` and `status`. The
+/// address holds the session token, so the file is readable only by you.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Session {
     pub pid: i32,
     pub monitor: String,
+    pub url: String,
+    pub device: String,
+    pub stats: String,
 }
 
 fn path() -> anyhow::Result<PathBuf> {
@@ -36,10 +41,12 @@ fn path() -> anyhow::Result<PathBuf> {
 
 impl Session {
     fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
-        let pid = lines.next()?.trim().parse().ok()?;
-        let monitor = lines.next()?.trim().to_string();
-        (!monitor.is_empty()).then_some(Self { pid, monitor })
+        let mut lines = text.lines().map(str::trim);
+        let pid = lines.next()?.parse().ok()?;
+        let monitor = lines.next()?.to_string();
+        let mut rest = || lines.next().unwrap_or_default().to_string();
+        let (url, device, stats) = (rest(), rest(), rest());
+        (!monitor.is_empty()).then_some(Self { pid, monitor, url, device, stats })
     }
 
     /// The session on record, if its process is still alive.
@@ -48,10 +55,18 @@ impl Session {
         Ok(Self::parse(&text).filter(|s| alive(s.pid)))
     }
 
+    /// Replaces the file in one step, so a reader never sees half of it.
     fn write(&self) -> anyhow::Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
         let path = path()?;
-        std::fs::create_dir_all(path.parent().context("session path has no parent")?)?;
-        std::fs::write(&path, format!("{}\n{}\n", self.pid, self.monitor)).with_context(|| format!("writing {}", path.display()))
+        let dir = path.parent().context("session path has no parent")?;
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join("session.tmp");
+        let mut file =
+            std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+        write!(file, "{}\n{}\n{}\n{}\n{}\n", self.pid, self.monitor, self.url, self.device, self.stats)?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
     }
 
     fn clear() {
@@ -103,7 +118,8 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     let display = Hyprland::connect()?;
     let monitor = display.create(&config.monitor())?;
     let _guard = MonitorGuard { display: &display, name: monitor.name.clone() };
-    Session { pid: std::process::id() as i32, monitor: monitor.name.clone() }.write()?;
+    let mut session = Session { pid: std::process::id() as i32, monitor: monitor.name.clone(), device: "none".into(), ..Default::default() };
+    session.write()?;
     let (server, input) = Server::start(SocketAddr::new(ip, config.port), token.clone(), tls, (monitor.width, monitor.height))?;
     let mut pointer = yuxta_input::VirtualPointer::connect(&monitor, &display.monitors()?)?;
     std::thread::Builder::new()
@@ -127,6 +143,8 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     let mut encoder = H264::open_best(&settings)?;
     let capture = pipeline::start(&monitor.name)?;
     let url = format!("https://{}/?t={token}", server.addr);
+    session.url.clone_from(&url);
+    session.write()?;
     println!("Virtual monitor {} ready: {}x{} at {},{} ({:?} encoding).", monitor.name, monitor.width, monitor.height, monitor.x, monitor.y, encoder.kind());
     println!("\nOpen this on your tablet, or scan the code:\n\n  {url}\n");
     print_qr(&url);
@@ -140,10 +158,14 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
             (true, false) => {
                 println!("Device connected.");
                 (connected, alone_since) = (true, None);
+                session.device = "connected".into();
+                session.write()?;
             }
             (false, true) => {
                 println!("Device disconnected; waiting for it to come back.");
                 (connected, alone_since) = (false, Some(Instant::now()));
+                session.device = "none".into();
+                session.write()?;
             }
             _ => {}
         }
@@ -220,13 +242,42 @@ pub fn down(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `yuxta pair`: the running session's address and QR code again.
+pub fn pair() -> anyhow::Result<()> {
+    let Some(s) = Session::current()? else { bail!("yuxta is not running; start it with `yuxta up`") };
+    anyhow::ensure!(!s.url.is_empty(), "the session is still starting; try again in a moment");
+    println!("Open this on the device, or scan the code:\n\n  {}\n", s.url);
+    print_qr(&s.url);
+    println!("One device at a time: a new one takes over from the one connected now.");
+    Ok(())
+}
+
+/// `yuxta status`: the running session, its device and its measurements.
+pub fn status() -> anyhow::Result<()> {
+    let Some(s) = Session::current()? else {
+        println!("yuxta is not running.");
+        return Ok(());
+    };
+    println!("Running: pid {}, virtual monitor {}.", s.pid, s.monitor);
+    println!("Device: {}.", if s.device == "connected" { "connected" } else { "none" });
+    if !s.stats.is_empty() {
+        println!("Measured: {}.", s.stats);
+    }
+    if !s.url.is_empty() {
+        println!("Address: {} (run `yuxta pair` for the QR code).", s.url.split('?').next().unwrap_or_default());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn session_file_round_trips_and_rejects_junk() {
-        assert_eq!(Session::parse("123\nYUXTA\n"), Some(Session { pid: 123, monitor: "YUXTA".into() }));
+        assert_eq!(Session::parse("123\nYUXTA\n"), Some(Session { pid: 123, monitor: "YUXTA".into(), ..Default::default() }));
+        let full = Session::parse("7\nYUXTA\nhttps://h/?t=x\nconnected\nrtt 9 ms\n").unwrap();
+        assert_eq!((full.url.as_str(), full.device.as_str(), full.stats.as_str()), ("https://h/?t=x", "connected", "rtt 9 ms"));
         assert_eq!(Session::parse("abc\nYUXTA\n"), None);
         assert_eq!(Session::parse("123\n"), None);
     }

@@ -4,7 +4,7 @@
 
 Yuxta turns any device with a browser (a tablet, a phone, another computer) into a real extended monitor for a Linux PC. Run one command on the PC, open the link or scan the QR code on the device, and you see and control the virtual monitor by touch. Nothing is installed on the device.
 
-> **Status: early development.** Version 0.1 is being built milestone by milestone. `yuxta doctor`, `yuxta up` (monitor, streaming and touch) and `yuxta down` work; `pair` and `status` are not written yet.
+> **Status: early development.** Version 0.1 is being built milestone by milestone. Every command works; latency is still to be measured end to end.
 
 ## Requirements (0.1)
 
@@ -35,7 +35,7 @@ cd packaging && makepkg -si
 |---|---|
 | `yuxta up` | Creates the virtual monitor, starts streaming and shows the URL and QR code |
 | `yuxta down` | Stops everything and removes the virtual monitor |
-| `yuxta pair` | Pairs a new device with a PIN or QR code |
+| `yuxta pair` | Shows the running session's address and QR code again |
 | `yuxta doctor` | Checks the compositor, dependencies, GPU, firewall and network, with a fix for each problem |
 | `yuxta status` | Shows the active session, connected devices and latency |
 
@@ -59,7 +59,7 @@ disconnect_timeout_s = 300
 - A new random token for every session; connections without it are refused.
 - Listens only on the local network address, never on the internet.
 - One device at a time by default.
-- Optional TLS with a self-signed certificate.
+- Always over TLS, with a self-signed certificate made for your local address on first use and kept, with its private key readable only by you, in `~/.local/share/yuxta/`. Browsers need a secure page for the video decoder and the app install, so there is no plain-HTTP mode. The first time, the browser warns about the certificate; accept it once.
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability.
 

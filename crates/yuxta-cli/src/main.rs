@@ -22,7 +22,7 @@ enum Command {
     Up(UpArgs),
     /// Stop streaming and remove the virtual monitor
     Down,
-    /// Pair a new device with a PIN or QR code
+    /// Show the running session's address and QR code to connect a device
     Pair,
     /// Check the environment, dependencies, GPU, compositor and network
     Doctor,
@@ -105,9 +105,7 @@ fn main() -> ExitCode {
             report(Config::load().and_then(|c| monitor.apply(c)).and_then(|c| record::record(&c, &file, seconds, software)))
         }
         Command::Down => report(Config::load().and_then(|c| session::down(&c))),
-        Command::Pair | Command::Status => {
-            eprintln!("yuxta: this command is not implemented yet in {}; run `yuxta doctor` to check your system", env!("CARGO_PKG_VERSION"));
-            ExitCode::from(2)
-        }
+        Command::Pair => report(session::pair()),
+        Command::Status => report(session::status()),
     }
 }
