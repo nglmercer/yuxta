@@ -1339,6 +1339,7 @@ dependencies = [
  "yuxta-core",
  "yuxta-encode",
  "yuxta-hyprland",
+ "yuxta-input",
  "yuxta-transport",
 ]
 
@@ -1384,6 +1385,12 @@ dependencies = [
 [[package]]
 name = "yuxta-input"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "wayland-client",
+ "wayland-protocols-wlr",
+ "yuxta-core",
+]
 
 [[package]]
 name = "yuxta-transport"

@@ -4,7 +4,7 @@
 
 Yuxta turns any device with a browser (a tablet, a phone, another computer) into a real extended monitor for a Linux PC. Run one command on the PC, open the link or scan the QR code on the device, and you see and control the virtual monitor by touch. Nothing is installed on the device.
 
-> **Status: early development.** Version 0.1 is being built milestone by milestone. Today only `yuxta doctor` works. The other commands say so when you run them.
+> **Status: early development.** Version 0.1 is being built milestone by milestone. `yuxta doctor`, `yuxta up` (monitor, streaming and touch) and `yuxta down` work; `pair` and `status` are not written yet.
 
 ## Requirements (0.1)
 
@@ -65,6 +65,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 ## Known limitations
 
 - Only Hyprland in 0.1.
+- On Hyprland, a drag on the tablet does not move tiled windows: Hyprland moves them with Super and drag, and the tablet has no Super key yet.
 - No pen pressure, audio, USB connection or shared clipboard yet (planned for 0.4).
 - Latency, CPU and GPU figures will be published here once they are measured on real hardware. None are claimed before that.
 

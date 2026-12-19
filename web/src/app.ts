@@ -2,6 +2,8 @@ export {};
 
 const MSG_VIDEO = 0;
 const RECONNECT_MS = 1000;
+const HOLD_MS = 500;
+const MOVE_PX = 10;
 
 const canvas = document.getElementById("screen") as HTMLCanvasElement;
 const statusBox = document.getElementById("status") as HTMLDivElement;
@@ -65,12 +67,129 @@ async function newDecoder(codec: string, width: number, height: number): Promise
   decoder.configure(config);
 }
 
+let socket: WebSocket | null = null;
+
+function send(msg: string): void {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(msg);
+}
+
+function videoPoint(clientX: number, clientY: number): [number, number] {
+  const r = canvas.getBoundingClientRect();
+  const scale = Math.min(r.width / canvas.width, r.height / canvas.height);
+  const w = canvas.width * scale;
+  const h = canvas.height * scale;
+  const x = (clientX - r.left - (r.width - w) / 2) / w;
+  const y = (clientY - r.top - (r.height - h) / 2) / h;
+  return [Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))];
+}
+
+function videoPixelsPerCssPixel(): number {
+  const r = canvas.getBoundingClientRect();
+  return canvas.width / (canvas.width * Math.min(r.width / canvas.width, r.height / canvas.height));
+}
+
+function moveTo(clientX: number, clientY: number): void {
+  const [x, y] = videoPoint(clientX, clientY);
+  send(`m ${x.toFixed(5)} ${y.toFixed(5)}`);
+}
+
+type Mode = "idle" | "pending" | "drag" | "held" | "scroll";
+let mode: Mode = "idle";
+let start = { x: 0, y: 0 };
+let last = { x: 0, y: 0 };
+let holdTimer = 0;
+
+function centroid(touches: TouchList): { x: number; y: number } {
+  let x = 0;
+  let y = 0;
+  for (const t of Array.from(touches)) {
+    x += t.clientX;
+    y += t.clientY;
+  }
+  return { x: x / touches.length, y: y / touches.length };
+}
+
+canvas.addEventListener("touchstart", (e) => {
+  e.preventDefault();
+  clearTimeout(holdTimer);
+  if (e.touches.length === 1 && mode === "idle") {
+    const t = e.touches[0];
+    start = { x: t.clientX, y: t.clientY };
+    mode = "pending";
+    moveTo(t.clientX, t.clientY);
+    holdTimer = window.setTimeout(() => {
+      if (mode !== "pending") return;
+      send("d r");
+      send("u r");
+      mode = "held";
+    }, HOLD_MS);
+  } else if (e.touches.length === 2) {
+    if (mode === "drag") send("u l");
+    mode = "scroll";
+    last = centroid(e.touches);
+  }
+}, { passive: false });
+
+canvas.addEventListener("touchmove", (e) => {
+  e.preventDefault();
+  if (mode === "scroll" && e.touches.length >= 2) {
+    const c = centroid(e.touches);
+    const k = videoPixelsPerCssPixel();
+    send(`s ${((last.x - c.x) * k).toFixed(2)} ${((last.y - c.y) * k).toFixed(2)}`);
+    last = c;
+    return;
+  }
+  if (e.touches.length !== 1) return;
+  const t = e.touches[0];
+  if (mode === "pending" && Math.hypot(t.clientX - start.x, t.clientY - start.y) > MOVE_PX) {
+    clearTimeout(holdTimer);
+    send("d l");
+    mode = "drag";
+  }
+  if (mode === "drag") moveTo(t.clientX, t.clientY);
+}, { passive: false });
+
+function touchEnd(e: TouchEvent): void {
+  e.preventDefault();
+  if (e.touches.length > 0) return;
+  clearTimeout(holdTimer);
+  if (mode === "pending") {
+    send("d l");
+    send("u l");
+  } else if (mode === "drag") {
+    send("u l");
+  }
+  mode = "idle";
+}
+canvas.addEventListener("touchend", touchEnd, { passive: false });
+canvas.addEventListener("touchcancel", touchEnd, { passive: false });
+
+canvas.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "mouse") moveTo(e.clientX, e.clientY);
+});
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "mouse") return;
+  moveTo(e.clientX, e.clientY);
+  send(e.button === 2 ? "d r" : "d l");
+});
+canvas.addEventListener("pointerup", (e) => {
+  if (e.pointerType !== "mouse") return;
+  send(e.button === 2 ? "u r" : "u l");
+});
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const k = videoPixelsPerCssPixel();
+  send(`s ${(e.deltaX * k).toFixed(2)} ${(e.deltaY * k).toFixed(2)}`);
+}, { passive: false });
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
 function connect(): void {
   if (!("VideoDecoder" in window)) {
     show("This browser cannot decode video with WebCodecs. Use Chrome, Edge or Safari 16.4 or newer, over https.");
     return;
   }
   const ws = new WebSocket(`wss://${location.host}/ws?t=${encodeURIComponent(token)}`);
+  socket = ws;
   ws.binaryType = "arraybuffer";
   ws.onmessage = (event) => {
     if (typeof event.data === "string") {

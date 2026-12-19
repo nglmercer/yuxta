@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use rustix::process::{Pid, Signal};
-use yuxta_core::{Config, DisplayBackend, EncoderBackend};
+use yuxta_core::{Config, DisplayBackend, EncoderBackend, InputBackend};
 use yuxta_encode::{H264, Settings};
 use yuxta_hyprland::Hyprland;
 use yuxta_transport::Server;
@@ -105,6 +105,18 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     let _guard = MonitorGuard { display: &display, name: monitor.name.clone() };
     Session { pid: std::process::id() as i32, monitor: monitor.name.clone() }.write()?;
     let (server, input) = Server::start(SocketAddr::new(ip, config.port), token.clone(), tls, (monitor.width, monitor.height))?;
+    let mut pointer = yuxta_input::VirtualPointer::connect(&monitor, &display.monitors()?)?;
+    std::thread::Builder::new()
+        .name("yuxta-input".into())
+        .spawn(move || {
+            for event in input {
+                if let Err(e) = pointer.send(event) {
+                    eprintln!("yuxta: touch input stopped: {e:#}");
+                    return;
+                }
+            }
+        })
+        .context("starting the input thread")?;
     let settings = Settings {
         width: monitor.width,
         height: monitor.height,
@@ -122,7 +134,6 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     println!("Press Ctrl+C or run `yuxta down` to stop.");
     let mut last: Option<pipeline::OwnedFrame> = None;
     while !stop.load(Ordering::Relaxed) {
-        while input.try_recv().is_ok() {}
         let frame = match capture.frames.recv_timeout(TICK) {
             Ok(frame) => Some(frame?),
             Err(RecvTimeoutError::Timeout) => None,

@@ -10,12 +10,12 @@
 pub mod cert;
 pub mod h264;
 
-use std::io::{BufRead as _, BufReader, ErrorKind, Write};
+use std::io::{ErrorKind, Read as _, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use tungstenite::protocol::frame::CloseFrame;
@@ -36,6 +36,8 @@ const CLIENT_QUEUE: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Largest request head accepted.
 const MAX_HEAD: usize = 8 * 1024;
+/// Connections served at once; more are closed straight away.
+const MAX_CONNECTIONS: usize = 16;
 /// How long the connection loop waits for video before checking for input.
 const POLL: Duration = Duration::from_millis(2);
 
@@ -100,11 +102,20 @@ impl Server {
         std::thread::Builder::new()
             .name("yuxta-accept".into())
             .spawn(move || {
+                let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 for stream in listener.incoming().flatten() {
-                    let (shared, tls) = (Arc::clone(&accept), Arc::clone(&tls));
-                    let _ = std::thread::Builder::new().name("yuxta-conn".into()).spawn(move || {
+                    if open.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
+                        open.fetch_sub(1, Ordering::AcqRel);
+                        continue;
+                    }
+                    let (shared, tls, slot) = (Arc::clone(&accept), Arc::clone(&tls), Arc::clone(&open));
+                    let spawned = std::thread::Builder::new().name("yuxta-conn".into()).spawn(move || {
                         let _ = serve(stream, &shared, tls);
+                        slot.fetch_sub(1, Ordering::AcqRel);
                     });
+                    if spawned.is_err() {
+                        open.fetch_sub(1, Ordering::AcqRel);
+                    }
                 }
             })
             .context("starting the web server")?;
@@ -157,6 +168,32 @@ impl Server {
     }
 }
 
+/// The request head, read in chunks against one deadline so a slow or
+/// endless sender can neither grow memory nor hold the connection.
+fn read_head(stream: &mut Tls) -> anyhow::Result<Option<String>> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let mut head = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || head.len() > MAX_HEAD {
+            return Ok(None);
+        }
+        stream.sock.set_read_timeout(Some(left))?;
+        let n = match stream.read(&mut chunk) {
+            Ok(0) => return Ok(None),
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        head.extend_from_slice(&chunk[..n]);
+        if let Some(end) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            head.truncate(end + 4);
+            return Ok(String::from_utf8(head).ok());
+        }
+    }
+}
+
 struct Request {
     path: String,
     query: Vec<(String, String)>,
@@ -199,22 +236,10 @@ fn respond(stream: &mut Tls, status: &str, kind: &str, body: &[u8]) -> std::io::
 }
 
 fn serve(tcp: TcpStream, shared: &Shared, tls: Arc<rustls::ServerConfig>) -> anyhow::Result<()> {
-    tcp.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     tcp.set_nodelay(true)?;
     let conn = rustls::ServerConnection::new(tls)?;
     let mut stream = rustls::StreamOwned::new(conn, tcp);
-    let mut reader = BufReader::new(&mut stream);
-    let mut head = String::new();
-    loop {
-        let n = reader.read_line(&mut head)?;
-        if n == 0 || head.len() > MAX_HEAD {
-            return Ok(());
-        }
-        if head.ends_with("\r\n\r\n") {
-            break;
-        }
-    }
-    drop(reader);
+    let Some(head) = read_head(&mut stream)? else { return Ok(()) };
     let Some(req) = parse_request(&head) else {
         return Ok(respond(&mut stream, "400 Bad Request", "text/plain", b"bad request")?);
     };

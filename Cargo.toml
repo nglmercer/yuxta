@@ -14,6 +14,7 @@ yuxta-core = { path = "crates/yuxta-core" }
 yuxta-capture = { path = "crates/yuxta-capture" }
 yuxta-encode = { path = "crates/yuxta-encode" }
 yuxta-transport = { path = "crates/yuxta-transport" }
+yuxta-input = { path = "crates/yuxta-input" }
 yuxta-hyprland = { path = "crates/yuxta-hyprland" }
 
 [profile.release]

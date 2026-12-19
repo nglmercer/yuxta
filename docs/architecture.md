@@ -20,8 +20,8 @@ InputBackend    touch from the browser, mapped to the virtual monitor only
 | `yuxta-hyprland` | `DisplayBackend` for Hyprland through `hyprctl` | Creates, lays out and removes the monitor |
 | `yuxta-capture` | `CaptureBackend` through wlr-screencopy (shared memory) | Done; measured 59.5 fps at 2000x1200 on Hyprland 0.57 |
 | `yuxta-encode` | `EncoderBackend`: `h264_vaapi`, `libx264` fallback | Done |
-| `yuxta-transport` | HTTPS, the web client and one WebSocket for video and touch | Video done |
-| `yuxta-input` | `InputBackend` | Not started |
+| `yuxta-transport` | HTTPS, the web client and one WebSocket for video and touch | Done |
+| `yuxta-input` | `InputBackend` through wlr-virtual-pointer | Done |
 | `yuxta-cli` | The `yuxta` command | `doctor`, `up`, `down` |
 
 ## Hyprland config APIs
@@ -50,6 +50,12 @@ Browsers only expose WebCodecs and app installs on secure pages, and `http://192
 One WebSocket per device carries:
 
 - to the device: a text `config` message (WebCodecs codec string from the stream's SPS, width, height), then binary video messages: a type byte (0), a keyframe byte, the presentation time in microseconds (8 bytes, little-endian) and an Annex B access unit;
-- from the device: `keyframe` requests and touch input (milestone 5).
+- from the device: `keyframe` requests and input as short text messages: `m x y` (move to a position, each `0..=1` of the monitor), `d l`, `u l`, `d r`, `u r` (buttons), `s dx dy` (scroll in monitor pixels).
 
 When the device falls behind, packets are dropped and nothing is sent until the next keyframe, which is requested at once. A device with the right token takes over from the previous one, so a tablet that lost Wi-Fi reconnects without waiting for the old connection to time out.
+
+## Input
+
+`wlr-virtual-pointer` version 2 creates a pointer tied to the virtual monitor's `wl_output`, so absolute positions land on it and nowhere else. With version 1 the position is mapped into the monitor's rectangle of the whole layout. The pointer runs on its own thread so a touch never waits for a frame to encode.
+
+Gestures in the web client: a tap is a left click, holding still for 500 ms is a right click, moving more than 10 px with one finger drags with the left button held, two fingers scroll. On Hyprland, moving a tiled window still takes the modifier drag (Super and drag); a drag moves windows that draw their own title bar.

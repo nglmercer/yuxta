@@ -21,4 +21,5 @@ yuxta-hyprland.workspace = true
 yuxta-capture.workspace = true
 yuxta-encode.workspace = true
 yuxta-transport.workspace = true
+yuxta-input.workspace = true
 qrcode = { version = "0.15.0", default-features = false }
