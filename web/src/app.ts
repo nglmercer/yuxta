@@ -1,8 +1,5 @@
 export {};
 
-const MSG_VIDEO = 0;
-const FLAG_KEY = 1;
-const FLAG_REFINE = 2;
 const RECONNECT_MS = 1000;
 const HOLD_MS = 500;
 const MOVE_PX = 10;
@@ -10,8 +7,6 @@ const MOVE_PX = 10;
 const canvas = document.getElementById("screen") as HTMLCanvasElement;
 const statusBox = document.getElementById("status") as HTMLDivElement;
 const full = document.getElementById("full") as HTMLButtonElement;
-const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }) as CanvasRenderingContext2D;
-
 const params = new URLSearchParams(location.search);
 const token = params.get("t") ?? localStorage.getItem("yuxta-token") ?? "";
 if (params.get("t")) {
@@ -31,15 +26,20 @@ function show(text: string): void {
   statusBox.hidden = text === "";
 }
 
-const stats = { decoded: 0, chunks: 0, keyframes: 0, skipped: 0, latency: "", screenOn: false };
-// A decoder slower than the stream would queue frames and fall further behind each second.
-const MAX_DECODE_QUEUE = 2;
+const { videoPlayer } = await import(`./decoder.js?t=${encodeURIComponent(token)}`).catch((error) => {
+  show("Could not load the video player. Open the latest link or QR code from the host.");
+  throw error;
+}) as typeof import("./decoder.js");
+function measure(samples: number[], timestamp: number): void {
+  if (!Number.isNaN(clock.offsetMs)) samples.push(performance.now() + clock.offsetMs - timestamp / 1000);
+}
+const player = videoPlayer(canvas, send, show, t => measure(arrivals, t), t => measure(latencies, t));
+const stats = Object.assign(player.stats, { latency: "", screenOn: false });
 const SYNC_MS = 2000;
 const REPORT_MS = 5000;
 const clock = { offsetMs: NaN, rttMs: Infinity, samples: [] as { offsetMs: number; rttMs: number }[] };
 let latencies: number[] = [];
 let arrivals: number[] = [];
-const sharpening = new Set<number>();
 
 function onTime(clientMs: number, serverUs: number): void {
   const rttMs = performance.now() - clientMs;
@@ -66,46 +66,6 @@ setInterval(() => {
   arrivals = [];
 }, REPORT_MS);
 (globalThis as unknown as { yuxta: typeof stats }).yuxta = stats;
-
-let decoder: VideoDecoder | null = null;
-let waitingForKey = true;
-
-async function pickConfig(codec: string, width: number, height: number): Promise<VideoDecoderConfig | null> {
-  for (const hardwareAcceleration of ["prefer-hardware", "no-preference"] as const) {
-    const config: VideoDecoderConfig = { codec, codedWidth: width, codedHeight: height, optimizeForLatency: true, hardwareAcceleration };
-    const result = await VideoDecoder.isConfigSupported(config).catch(() => null);
-    if (result?.supported) return config;
-  }
-  return null;
-}
-
-let generation = 0;
-async function newDecoder(codec: string, width: number, height: number): Promise<void> {
-  const mine = ++generation;
-  if (decoder && decoder.state !== "closed") decoder.close();
-  decoder = null;
-  canvas.width = width;
-  canvas.height = height;
-  waitingForKey = true;
-  const config = await pickConfig(codec, width, height);
-  if (mine !== generation) return;
-  if (config === null) {
-    show(`This browser cannot decode ${codec} at ${width}x${height}.`);
-    return;
-  }
-  sharpening.clear();
-  decoder = new VideoDecoder({
-    output: (frame) => {
-      ctx.drawImage(frame, 0, 0);
-      if (!sharpening.delete(frame.timestamp) && !Number.isNaN(clock.offsetMs)) latencies.push(performance.now() + clock.offsetMs - frame.timestamp / 1000);
-      frame.close();
-      stats.decoded += 1;
-      show("");
-    },
-    error: (e) => show(`Video error: ${e.message}`),
-  });
-  decoder.configure(config);
-}
 
 let socket: WebSocket | null = null;
 
@@ -135,7 +95,6 @@ document.addEventListener("visibilitychange", () => {
 });
 
 const utf8 = new TextEncoder();
-const decode = new TextDecoder();
 function send(msg: string): void {
   if (socket?.readyState !== WebSocket.OPEN) return;
   // v1 control tag (1) followed by UTF-8.
@@ -423,36 +382,10 @@ function connect(): void {
   ws.onmessage = (event) => {
     const bytes = new Uint8Array(event.data);
     if (bytes[0] === 2) return playAudio(new DataView(event.data));
-    if (bytes[0] === 1) {
-      const msg = JSON.parse(decode.decode(bytes.subarray(1)));
-      if (msg.type === "time") {
-        onTime(msg.client, msg.server_us);
-      } else if (msg.type === "config") {
-        void newDecoder(msg.codec, msg.width, msg.height).then(() => send("keyframe"));
-      }
-      return;
-    }
-    if (bytes[0] !== MSG_VIDEO || decoder === null || decoder.state !== "configured") return;
-    const key = bytes[1] === FLAG_KEY;
-    const refine = bytes[1] === FLAG_REFINE;
-    if (!key && decoder.decodeQueueSize >= MAX_DECODE_QUEUE) {
-      if (!waitingForKey) send("keyframe");
-      waitingForKey = true;
-    }
-    if (waitingForKey && !key) {
-      stats.skipped += 1;
-      return;
-    }
-    waitingForKey = false;
-    const timestamp = Number(new DataView(event.data).getBigUint64(2, true));
-    stats.chunks += 1;
-    if (refine) sharpening.add(timestamp);
-    else if (!Number.isNaN(clock.offsetMs)) arrivals.push(performance.now() + clock.offsetMs - timestamp / 1000);
-    if (key) stats.keyframes += 1;
-    decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp, data: bytes.subarray(10) }));
+    player.receive(event.data, onTime);
   };
   ws.onclose = (event) => {
-    generation++;
+    player.close();
     pressedKeys.clear();
     clearTimeout(holdTimer);
     mode = "idle";
