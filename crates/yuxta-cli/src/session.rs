@@ -220,7 +220,11 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
                     && let Some(packet) = frame.encode(&mut encoder)?
                 {
                     server.send_video(&packet);
-                    (refine_left, refine_at) = (REFINE_FRAMES, Instant::now() + REFINE_AFTER);
+                    if packet.keyframe || encoder.changed_a_lot() {
+                        (refine_left, refine_at) = (REFINE_FRAMES, Instant::now() + REFINE_AFTER);
+                    } else {
+                        refine_at = refine_at.max(Instant::now() + REFINE_AFTER);
+                    }
                 }
                 if let Some(old) = last.replace(frame) {
                     let _ = capture.recycle.send(old.pixels);

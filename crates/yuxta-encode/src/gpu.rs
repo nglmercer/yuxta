@@ -32,8 +32,12 @@ pub struct Gpu {
     graph: *mut ff::AVFilterGraph,
     src: *mut ff::AVFilterContext,
     sink: *mut ff::AVFilterContext,
+    thumb_sink: *mut ff::AVFilterContext,
+    thumb_frame: *mut ff::AVFrame,
     /// The last converted picture, NV12 on the GPU.
     pub out: *mut ff::AVFrame,
+    /// Its luma, shrunk to [`crate::THUMB_W`] x [`crate::THUMB_H`] by the GPU.
+    pub thumb: Vec<u8>,
 }
 
 impl Gpu {
@@ -50,7 +54,10 @@ impl Gpu {
             graph: ptr::null_mut(),
             src: ptr::null_mut(),
             sink: ptr::null_mut(),
+            thumb_sink: ptr::null_mut(),
+            thumb_frame: ptr::null_mut(),
             out: ptr::null_mut(),
+            thumb: Vec::new(),
         };
         let format =
             pixel_format(fourcc).with_context(|| format!("the compositor copies frames as {}, which the GPU path does not take", fourcc_name(fourcc)))?;
@@ -60,7 +67,8 @@ impl Gpu {
         unsafe {
             gpu.frames = ff::av_hwframe_ctx_alloc(device);
             gpu.out = ff::av_frame_alloc();
-            if gpu.frames.is_null() || gpu.out.is_null() {
+            gpu.thumb_frame = ff::av_frame_alloc();
+            if gpu.frames.is_null() || gpu.out.is_null() || gpu.thumb_frame.is_null() {
                 bail!("out of memory allocating GPU surfaces");
             }
             let frames = &mut *((*gpu.frames).data as *mut ff::AVHWFramesContext);
@@ -103,7 +111,8 @@ impl Gpu {
         Ok((gpu, shared))
     }
 
-    /// buffer -> scale_vaapi (to NV12, BT.709, limited range) -> buffersink.
+    /// buffer -> split -> scale_vaapi (to NV12, BT.709, limited range) -> buffersink,
+    /// and from the split a thumbnail: scale_vaapi -> hwdownload -> buffersink.
     unsafe fn filters(&mut self, w: i32, h: i32) -> anyhow::Result<()> {
         // SAFETY: the graph owns every filter context made in it, and Drop frees the graph.
         unsafe {
@@ -136,12 +145,32 @@ impl Gpu {
             ff::av_free(params.cast());
             check(set, "setting up the GPU color conversion")?;
             check(ff::avfilter_init_str(self.src, ptr::null()), "setting up the GPU color conversion")?;
+            let split = make(c"split", c"split")?;
+            check(ff::avfilter_init_str(split, c"2".as_ptr()), "setting up the GPU color conversion")?;
             let csc = make(c"scale_vaapi", c"csc")?;
             check(ff::avfilter_init_str(csc, c"format=nv12:out_color_matrix=bt709:out_range=tv".as_ptr()), "setting up the GPU color conversion")?;
             self.sink = make(c"buffersink", c"out")?;
             check(ff::avfilter_init_str(self.sink, ptr::null()), "setting up the GPU color conversion")?;
-            check(ff::avfilter_link(self.src, 0, csc, 0), "setting up the GPU color conversion")?;
-            check(ff::avfilter_link(csc, 0, self.sink, 0), "setting up the GPU color conversion")?;
+            let shrink = make(c"scale_vaapi", c"shrink")?;
+            let size = std::ffi::CString::new(format!("w={}:h={}:format=nv12", crate::THUMB_W, crate::THUMB_H))?;
+            check(ff::avfilter_init_str(shrink, size.as_ptr()), "setting up the GPU thumbnail")?;
+            let download = make(c"hwdownload", c"download")?;
+            check(ff::avfilter_init_str(download, ptr::null()), "setting up the GPU thumbnail")?;
+            let nv12 = make(c"format", c"nv12")?;
+            check(ff::avfilter_init_str(nv12, c"nv12".as_ptr()), "setting up the GPU thumbnail")?;
+            self.thumb_sink = make(c"buffersink", c"thumb")?;
+            check(ff::avfilter_init_str(self.thumb_sink, ptr::null()), "setting up the GPU thumbnail")?;
+            for (a, pad, b) in [
+                (self.src, 0, split),
+                (split, 0, csc),
+                (csc, 0, self.sink),
+                (split, 1, shrink),
+                (shrink, 0, download),
+                (download, 0, nv12),
+                (nv12, 0, self.thumb_sink),
+            ] {
+                check(ff::avfilter_link(a, pad, b, 0), "setting up the GPU color conversion")?;
+            }
             check(ff::avfilter_graph_config(self.graph, ptr::null_mut()), "setting up the GPU color conversion")?;
         }
         Ok(())
@@ -165,6 +194,14 @@ impl Gpu {
             check(added, "converting a frame on the GPU")?;
             ff::av_frame_unref(self.out);
             check(ff::av_buffersink_get_frame(self.sink, self.out), "converting a frame on the GPU")?;
+            ff::av_frame_unref(self.thumb_frame);
+            check(ff::av_buffersink_get_frame(self.thumb_sink, self.thumb_frame), "shrinking a frame on the GPU")?;
+            let t = &*self.thumb_frame;
+            self.thumb.clear();
+            for y in 0..crate::THUMB_H {
+                let row = t.data[0].add(y * usize::try_from(t.linesize[0])?);
+                self.thumb.extend_from_slice(std::slice::from_raw_parts(row, crate::THUMB_W));
+            }
         }
         Ok(())
     }
@@ -181,6 +218,7 @@ impl Drop for Gpu {
                 ff::av_frame_free(f);
             }
             ff::av_frame_free(&mut self.out);
+            ff::av_frame_free(&mut self.thumb_frame);
             ff::avfilter_graph_free(&mut self.graph);
             ff::av_buffer_unref(&mut self.frames);
         }

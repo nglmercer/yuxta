@@ -38,6 +38,16 @@ pub struct Settings {
 pub const DEFAULT_DEVICE: &str = "/dev/dri/renderD128";
 /// Microseconds per second: packet timestamps are in microseconds.
 const US: i32 = 1_000_000;
+/// Size of the luma thumbnail each picture is compared by, to tell a real
+/// change from a compositor redrawing the same pixels.
+const THUMB_W: usize = 64;
+const THUMB_H: usize = 40;
+/// Luma steps a thumbnail pixel may move by and still count as unchanged.
+const THUMB_NOISE: u8 = 2;
+/// A picture changed a lot when at least one thumbnail pixel in this many
+/// moved: a window, a scroll or a page, not a cursor or a typed letter,
+/// which a frame's bits already draw sharply.
+const THUMB_BIG_CHANGE: usize = 100;
 
 fn check(code: i32, what: &str) -> anyhow::Result<i32> {
     if code >= 0 {
@@ -81,6 +91,9 @@ pub struct H264 {
     keyframe_next: bool,
     /// The zero-copy path, once [`H264::gpu_surfaces`] set it up.
     gpu: Option<gpu::Gpu>,
+    /// The last picture's thumbnail, and whether it differed a lot from the one before.
+    thumb: Vec<u8>,
+    changed_a_lot: bool,
 }
 
 // SAFETY: the encoder owns every FFmpeg object it points to and is only used from one thread at a time.
@@ -107,6 +120,8 @@ impl H264 {
             sws_from: None,
             keyframe_next: true,
             gpu: None,
+            thumb: Vec::new(),
+            changed_a_lot: true,
         };
         // SAFETY: every pointer is checked after allocation, and Drop frees whatever was set.
         unsafe { e.init(s)? };
@@ -223,11 +238,28 @@ impl H264 {
         unsafe {
             gpu.convert(index, pts)?;
             let out = gpu.out;
+            let thumb = std::mem::take(&mut gpu.thumb);
+            self.compare(thumb.iter().copied());
+            if let Some(gpu) = self.gpu.as_mut() {
+                gpu.thumb = thumb;
+            }
             (*out).pts = pts;
             (*out).pict_type = self.next_picture_type();
             check(ff::avcodec_send_frame(self.ctx, out), "encoding")?;
             self.receive()
         }
+    }
+
+    /// Whether the last picture encoded differed a lot from the one before it.
+    pub fn changed_a_lot(&self) -> bool {
+        self.changed_a_lot
+    }
+
+    fn compare(&mut self, thumb: impl ExactSizeIterator<Item = u8> + Clone) {
+        let moved = thumb.clone().zip(&self.thumb).filter(|(a, b)| a.abs_diff(**b) > THUMB_NOISE).count();
+        self.changed_a_lot = self.thumb.len() != thumb.len() || moved * THUMB_BIG_CHANGE >= thumb.len();
+        self.thumb.clear();
+        self.thumb.extend(thumb);
     }
 
     fn next_picture_type(&mut self) -> ff::AVPictureType {
@@ -312,6 +344,9 @@ impl EncoderBackend for H264 {
         // SAFETY: all pointers were set up by `init`, and the frames sent are owned here.
         unsafe {
             self.convert(&frame)?;
+            let p = &*self.picture;
+            let (w, h, stride, luma) = (p.width as usize, p.height as usize, p.linesize[0] as usize, p.data[0]);
+            self.compare((0..THUMB_W * THUMB_H).map(|n| *luma.add((n / THUMB_W * h / THUMB_H) * stride + (n % THUMB_W) * w / THUMB_W)));
             let pts = i64::try_from(frame.presented_us)?;
             let pict_type = self.next_picture_type();
             let sent = match self.kind {
@@ -394,6 +429,9 @@ mod tests {
         let p =
             e.encode(Frame { width: 320, height: 240, stride: 320 * 4, format: PixelFormat::Xrgb8888, data: &data, presented_us: 400_000 }).unwrap().unwrap();
         assert!(p.keyframe, "{kind:?}: a requested keyframe comes next");
+        assert!(e.changed_a_lot(), "{kind:?}: a new gradient is a big change");
+        e.encode(Frame { width: 320, height: 240, stride: 320 * 4, format: PixelFormat::Xrgb8888, data: &data, presented_us: 433_333 }).unwrap();
+        assert!(!e.changed_a_lot(), "{kind:?}: the same picture again is no change");
     }
 
     #[test]
@@ -422,6 +460,8 @@ mod tests {
         }
         e.request_keyframe();
         assert!(e.encode_surface(0, 300_000).unwrap().unwrap().keyframe);
+        e.encode_surface(0, 333_333).unwrap();
+        assert!(!e.changed_a_lot(), "the same surface again is no change");
     }
 
     #[test]
