@@ -97,7 +97,7 @@ h1 span { color: var(--muted); }
 .flow span { padding: 10px 14px; border-radius: 12px; background: #fff; box-shadow: 0 10px 30px rgba(24, 29, 22, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.05); }
 .flow span.gpu { background: var(--ink); color: #fff; }
 .flow em { font-style: normal; color: var(--muted); }
-h3 { margin: 0 0 12px; font-size: 21px; font-weight: 400; letter-spacing: -0.02em; }
+h2.small { margin: 0 0 12px; font-size: 21px; line-height: 1.5; font-weight: 400; letter-spacing: -0.02em; }
 .feature p { margin: 0; color: var(--muted); font-size: 20px; line-height: 1.4; letter-spacing: -0.015em; }
 
 .night { display: grid; grid-template-columns: 1fr 1.15fr; gap: 64px; padding: 96px 64px; background: var(--night) radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px) 0 0 / 18px 18px; color: var(--night-ink); }
@@ -214,7 +214,7 @@ Device connected. <span class="caret"></span></pre>
           <div class="chip"><div class="head"><span>New monitor</span><span>YUXTA</span></div><code>2000x1200 at 60 Hz</code></div>
         </div>
       </div>
-      <h3>One command.</h3>
+      <h2 class="small">One command.</h2>
       <p>Yuxta adds a real virtual monitor to Hyprland. Windows move onto it like onto any other screen.</p>
     </article>
     <article class="panel feature">
@@ -224,14 +224,14 @@ Device connected. <span class="caret"></span></pre>
           <span class="pill">https://192.168.1.20:7420</span>
         </div>
       </div>
-      <h3>Nothing to install on the device.</h3>
+      <h2 class="small">Nothing to install on the device.</h2>
       <p>Open the link or scan the code. Any recent browser shows the monitor and takes your touches.</p>
     </article>
     <article class="panel feature">
       <div class="demo" aria-hidden="true">
         <div class="flow"><span>Hyprland</span><em>to</em><span class="gpu">GPU surface</span><em>to</em><span>H.264</span></div>
       </div>
-      <h3>Frames stay on the GPU.</h3>
+      <h2 class="small">Frames stay on the GPU.</h2>
       <p>Hyprland copies each frame into a surface the encoder made, so the CPU barely notices. With no device connected, nothing is captured at all.</p>
     </article>
   </section>
