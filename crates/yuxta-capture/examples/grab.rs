@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
             size = (f.width, f.height);
             last.clear();
             for row in f.data.chunks(f.stride as usize).take(f.height as usize) {
-                for px in row[..f.width as usize * 4].chunks_exact(4) {
+                for px in row[..f.width as usize * 4].as_chunks::<4>().0 {
                     let rgb = match f.format {
                         PixelFormat::Xrgb8888 | PixelFormat::Argb8888 => [px[2], px[1], px[0]],
                         PixelFormat::Xbgr8888 | PixelFormat::Abgr8888 => [px[0], px[1], px[2]],
