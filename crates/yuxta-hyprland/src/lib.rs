@@ -74,13 +74,16 @@ impl Hyprland {
 
     fn apply_rule(&self, spec: &MonitorSpec) -> anyhow::Result<()> {
         let mode = format!("{}x{}@{}", spec.width, spec.height, spec.refresh_hz);
-        match self.api {
+        let reply = match self.api {
             ConfigApi::Lua => {
                 let code = format!("hl.monitor({{ output = \"{}\", mode = \"{mode}\", position = \"{}\", scale = \"1\" }})", spec.name, spec.position);
                 hyprctl(&["eval", &code])?
             }
             ConfigApi::Keyword => hyprctl(&["keyword", "monitor", &format!("{},{mode},{},1", spec.name, spec.position)])?,
         };
+        // A rejected rule can leave a new output at the right resolution
+        // but overlapping the first one. Check the IPC response as well.
+        anyhow::ensure!(reply == "ok", "Hyprland refused the monitor rule for {}: {reply}", spec.name);
         Ok(())
     }
 
@@ -165,7 +168,7 @@ impl DisplayBackend for Hyprland {
         match result {
             Ok(ms) => ms.into_iter().find(|m| m.name == spec.name).context("the virtual monitor vanished"),
             Err(e) => {
-                let _ = self.remove(&spec.name);
+                self.remove(&spec.name).with_context(|| format!("{e:#}; also failed to clean up {}", spec.name))?;
                 Err(e)
             }
         }

@@ -75,33 +75,30 @@ impl DisplayBackend for Sway {
     }
 
     fn create(&self, spec: &MonitorSpec) -> anyhow::Result<Monitor> {
-        let before = self.monitors()?;
+        // Sway positions are logical coordinates. A scaled or rotated
+        // monitor can occupy a different rectangle from its capture mode.
+        let before = parse_geometry(&swaymsg(&["-t", "get_outputs", "--raw"])?, "rect")?;
         swaymsg(&["create_output"])?;
-        let name = self
-            .monitors()?
-            .into_iter()
-            .map(|m| m.name)
-            .find(|n| n.starts_with("HEADLESS-") && !before.iter().any(|m| &m.name == n))
-            .context("Sway created no headless output")?;
+        let name = new_headless(&before, self.monitors()?)?;
         let (x, y) = yuxta_core::position(&spec.position, spec.width, spec.height, &before);
         let mode = format!("{}x{}@{}Hz", spec.width, spec.height, spec.refresh_hz);
         let set = swaymsg(&["output", &name, "mode", "--custom", &mode, "position", &x.to_string(), &y.to_string(), "scale", "1"]);
         let found = set.and_then(|_| self.monitors()?.into_iter().find(|m| m.name == name).context("the virtual monitor vanished"));
-        if found.is_err() {
-            let _ = self.remove(&name);
+        if let Err(e) = &found {
+            self.remove(&name).with_context(|| format!("{e:#}; also failed to clean up {name}"))?;
         }
         found
     }
 
     fn remove(&self, name: &str) -> anyhow::Result<()> {
-        if self.monitors()?.iter().any(|m| m.name == name) {
+        if is_headless(name) && self.monitors()?.iter().any(|m| m.name == name) {
             // `unplug` exists since Sway 1.8; 1.7 only accepts `disable`,
             // and even then its headless outputs stay active, so verify.
             if let Err(unplug) = swaymsg(&["output", name, "unplug"]) {
                 swaymsg(&["output", name, "disable"]).with_context(|| format!("{unplug}; output {name} disable failed too"))?;
-                if self.monitors()?.iter().any(|m| m.name == name) {
-                    bail!("Sway too old to remove headless outputs (needs 1.8+): {name} stays until the session ends");
-                }
+            }
+            if self.monitors()?.iter().any(|m| m.name == name) {
+                bail!("Sway did not remove {name}. Restart Sway to clear it. Hot removal requires Sway 1.8+.");
             }
         }
         Ok(())
@@ -112,15 +109,32 @@ impl DisplayBackend for Sway {
     }
 }
 
+fn is_headless(name: &str) -> bool {
+    name.strip_prefix("HEADLESS-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Never configure or unplug a pre-existing extension, even if the
+/// compositor returns outputs in a different order after creation.
+fn new_headless(before: &[Monitor], after: Vec<Monitor>) -> anyhow::Result<String> {
+    let mut new = after.into_iter().map(|m| m.name).filter(|n| is_headless(n) && !before.iter().any(|m| &m.name == n));
+    let name = new.next().context("Sway created no headless output")?;
+    anyhow::ensure!(new.next().is_none(), "multiple headless outputs appeared together, cannot identify Yuxta's output");
+    Ok(name)
+}
+
 /// `swaymsg -t get_outputs` as [`Monitor`]s: position from `rect`, size in
 /// pixels of the mode. Disabled outputs are left out.
 pub fn parse_outputs(json: &str) -> anyhow::Result<Vec<Monitor>> {
+    parse_geometry(json, "current_mode")
+}
+
+fn parse_geometry(json: &str, size_field: &str) -> anyhow::Result<Vec<Monitor>> {
     let list: Vec<serde_json::Value> = serde_json::from_str(json).context("reading swaymsg's output list")?;
     list.iter()
         .filter(|o| o["active"].as_bool().unwrap_or(true))
         .map(|o| {
             let int = |v: &serde_json::Value, k: &str| v[k].as_i64().with_context(|| format!("output without {k}"));
-            let mode = &o["current_mode"];
+            let mode = &o[size_field];
             Ok(Monitor {
                 name: o["name"].as_str().context("output without a name")?.to_string(),
                 x: int(&o["rect"], "x")? as i32,
@@ -148,6 +162,17 @@ mod tests {
     }
 
     #[test]
+    fn second_output_is_distinct_from_existing_headless_monitors() {
+        let first = m("HEADLESS-3", 0, 0, 800, 600);
+        let second = m("HEADLESS-4", 800, 0, 800, 600);
+        let before = std::slice::from_ref(&first);
+        assert_eq!(new_headless(before, vec![first.clone(), second.clone()]).unwrap(), second.name);
+        assert!(new_headless(before, vec![first.clone()]).is_err());
+        assert!(new_headless(&[], vec![first, second]).is_err());
+        assert!(!is_headless("DP-1"));
+    }
+
+    #[test]
     fn outputs_are_read_and_inactive_ones_skipped() {
         let json = r#"[
             {"name":"eDP-1","active":true,"rect":{"x":0,"y":0,"width":1280,"height":800},"current_mode":{"width":2560,"height":1600,"refresh":60000}},
@@ -155,6 +180,8 @@ mod tests {
             {"name":"HEADLESS-1","active":true,"rect":{"x":1280,"y":0,"width":2000,"height":1200},"current_mode":{"width":2000,"height":1200,"refresh":60000}}
         ]"#;
         assert_eq!(parse_outputs(json).unwrap(), vec![m("eDP-1", 0, 0, 2560, 1600), m("HEADLESS-1", 1280, 0, 2000, 1200)]);
+        let layout = parse_geometry(json, "rect").unwrap();
+        assert_eq!(yuxta_core::position("auto-down", 800, 600, &layout), (0, 1200));
         assert!(parse_outputs(r#"[{"name":"X","active":true}]"#).is_err());
     }
 }
