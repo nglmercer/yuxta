@@ -27,8 +27,9 @@ impl OwnedFrame {
 
 /// Frames waiting for the encoder: one, the newest.
 const QUEUE: usize = 1;
-/// Buffers in circulation: one being filled, one queued, one being encoded.
-const BUFFERS: usize = 3;
+/// Buffers in circulation: one being filled, one queued, one being encoded
+/// and the last one kept to answer a keyframe request on a still monitor.
+const BUFFERS: usize = 4;
 
 pub struct Capture {
     pub frames: Receiver<anyhow::Result<OwnedFrame>>,

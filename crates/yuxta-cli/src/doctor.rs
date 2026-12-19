@@ -201,7 +201,7 @@ fn port(port: u16) -> Vec<Check> {
 
 /// The address the default route leaves from. Connecting a UDP socket only
 /// picks a route: nothing is sent.
-fn local_address() -> Option<IpAddr> {
+pub fn local_address() -> Option<IpAddr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
     socket.local_addr().ok().map(|a| a.ip())

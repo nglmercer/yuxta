@@ -1,1 +1,384 @@
-//! Placeholder: implemented in a later milestone (see docs/architecture.md).
+//! The web server the device connects to: HTTPS with a self-signed
+//! certificate (browsers only allow WebCodecs and app installs on secure
+//! pages), the web client, and one WebSocket that carries video to the
+//! device and touch back.
+//!
+//! One device at a time: a new device with the right token takes over, so a
+//! tablet that lost Wi-Fi can come back without waiting for the old
+//! connection to time out.
+
+pub mod cert;
+pub mod h264;
+
+use std::io::{BufRead as _, BufReader, ErrorKind, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Context as _;
+use tungstenite::protocol::frame::CloseFrame;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::{Message, WebSocket};
+use yuxta_core::{InputEvent, Packet};
+
+/// Leading byte of a video message.
+const MSG_VIDEO: u8 = 0;
+/// Close code: the token is wrong or expired.
+pub const CLOSE_BAD_TOKEN: u16 = 4001;
+/// Close code: another device took over.
+pub const CLOSE_REPLACED: u16 = 4002;
+/// Messages queued for the device before packets are dropped and the
+/// stream waits for the next keyframe.
+const CLIENT_QUEUE: usize = 8;
+/// How long a request head may take to arrive.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest request head accepted.
+const MAX_HEAD: usize = 8 * 1024;
+/// How long the connection loop waits for video before checking for input.
+const POLL: Duration = Duration::from_millis(2);
+
+const INDEX_HTML: &[u8] = include_bytes!("../../../web/index.html");
+const APP_JS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app.js"));
+const MANIFEST: &[u8] = include_bytes!("../../../web/manifest.webmanifest");
+const ICON: &[u8] = include_bytes!("../../../web/icon.svg");
+
+/// A device's connection, as the encoder loop sees it.
+struct Client {
+    id: u64,
+    tx: SyncSender<Message>,
+    /// Packets were dropped: send nothing until the next keyframe.
+    resync: bool,
+}
+
+struct Shared {
+    token: String,
+    client: Mutex<Option<Client>>,
+    keyframe_wanted: AtomicBool,
+    /// The `config` message, once the first keyframe told us the codec.
+    config: Mutex<Option<String>>,
+    next_id: AtomicU64,
+    input: Sender<InputEvent>,
+    size: (u32, u32),
+}
+
+pub struct Server {
+    shared: Arc<Shared>,
+    pub addr: SocketAddr,
+}
+
+/// A random URL-safe token: 128 bits.
+pub fn new_token() -> anyhow::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness for the token: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Compares in time independent of where the strings differ.
+fn same_token(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+impl Server {
+    /// Listens on `addr` and serves until the process ends; `size` is the
+    /// video's width and height. Touch events
+    /// from the device come out of the returned receiver.
+    pub fn start(addr: SocketAddr, token: String, tls: Arc<rustls::ServerConfig>, size: (u32, u32)) -> anyhow::Result<(Self, Receiver<InputEvent>)> {
+        let listener = TcpListener::bind(addr).with_context(|| format!("listening on {addr}"))?;
+        let (input, events) = std::sync::mpsc::channel();
+        let shared = Arc::new(Shared {
+            token,
+            client: Mutex::new(None),
+            keyframe_wanted: AtomicBool::new(false),
+            config: Mutex::new(None),
+            next_id: AtomicU64::new(1),
+            input,
+            size,
+        });
+        let accept = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("yuxta-accept".into())
+            .spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let (shared, tls) = (Arc::clone(&accept), Arc::clone(&tls));
+                    let _ = std::thread::Builder::new().name("yuxta-conn".into()).spawn(move || {
+                        let _ = serve(stream, &shared, tls);
+                    });
+                }
+            })
+            .context("starting the web server")?;
+        Ok((Self { shared, addr }, events))
+    }
+
+    pub fn has_client(&self) -> bool {
+        self.shared.client.lock().is_ok_and(|c| c.is_some())
+    }
+
+    /// Whether a device asked for a keyframe since the last call.
+    pub fn take_keyframe_request(&self) -> bool {
+        self.shared.keyframe_wanted.swap(false, Ordering::Relaxed)
+    }
+
+    /// Sends `packet` to the device, if one is connected.
+    pub fn send_video(&self, packet: &Packet) {
+        if packet.keyframe
+            && let Ok(mut config) = self.shared.config.lock()
+            && config.is_none()
+            && let Some(codec) = h264::codec_string(&packet.data)
+        {
+            let (w, h) = self.shared.size;
+            let msg = format!("{{\"type\":\"config\",\"codec\":\"{codec}\",\"width\":{w},\"height\":{h}}}");
+            *config = Some(msg.clone());
+            if let Ok(mut client) = self.shared.client.lock()
+                && let Some(c) = client.as_mut()
+            {
+                let _ = c.tx.try_send(Message::text(msg));
+            }
+        }
+        let Ok(mut guard) = self.shared.client.lock() else { return };
+        let Some(client) = guard.as_mut() else { return };
+        if client.resync && !packet.keyframe {
+            return;
+        }
+        let mut msg = Vec::with_capacity(packet.data.len() + 10);
+        msg.push(MSG_VIDEO);
+        msg.push(u8::from(packet.keyframe));
+        msg.extend_from_slice(&packet.presented_us.to_le_bytes());
+        msg.extend_from_slice(&packet.data);
+        match client.tx.try_send(Message::binary(msg)) {
+            Ok(()) => client.resync = false,
+            Err(TrySendError::Full(_)) => {
+                client.resync = true;
+                self.shared.keyframe_wanted.store(true, Ordering::Relaxed);
+            }
+            Err(TrySendError::Disconnected(_)) => *guard = None,
+        }
+    }
+}
+
+struct Request {
+    path: String,
+    query: Vec<(String, String)>,
+    headers: Vec<(String, String)>,
+}
+
+impl Request {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    fn param(&self, name: &str) -> Option<&str> {
+        self.query.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+}
+
+fn parse_request(head: &str) -> Option<Request> {
+    let mut lines = head.lines();
+    let mut first = lines.next()?.split(' ');
+    if first.next()? != "GET" {
+        return None;
+    }
+    let target = first.next()?;
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let query = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+    Some(Request { path: path.to_string(), query, headers })
+}
+
+type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+
+fn respond(stream: &mut Tls, status: &str, kind: &str, body: &[u8]) -> std::io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()
+}
+
+fn serve(tcp: TcpStream, shared: &Shared, tls: Arc<rustls::ServerConfig>) -> anyhow::Result<()> {
+    tcp.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+    tcp.set_nodelay(true)?;
+    let conn = rustls::ServerConnection::new(tls)?;
+    let mut stream = rustls::StreamOwned::new(conn, tcp);
+    let mut reader = BufReader::new(&mut stream);
+    let mut head = String::new();
+    loop {
+        let n = reader.read_line(&mut head)?;
+        if n == 0 || head.len() > MAX_HEAD {
+            return Ok(());
+        }
+        if head.ends_with("\r\n\r\n") {
+            break;
+        }
+    }
+    drop(reader);
+    let Some(req) = parse_request(&head) else {
+        return Ok(respond(&mut stream, "400 Bad Request", "text/plain", b"bad request")?);
+    };
+    match req.path.as_str() {
+        "/" | "/index.html" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", INDEX_HTML)?,
+        "/app.js" => respond(&mut stream, "200 OK", "text/javascript; charset=utf-8", APP_JS)?,
+        "/manifest.webmanifest" => respond(&mut stream, "200 OK", "application/manifest+json", MANIFEST)?,
+        "/icon.svg" => respond(&mut stream, "200 OK", "image/svg+xml", ICON)?,
+        "/ws" => websocket(stream, &req, shared)?,
+        _ => respond(&mut stream, "404 Not Found", "text/plain", b"not found")?,
+    }
+    Ok(())
+}
+
+fn close(ws: &mut WebSocket<Tls>, code: u16, reason: &str) {
+    let _ = ws.close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.into() }));
+    let _ = ws.flush();
+}
+
+fn websocket(mut stream: Tls, req: &Request, shared: &Shared) -> anyhow::Result<()> {
+    let Some(key) = req.header("Sec-WebSocket-Key") else {
+        return Ok(respond(&mut stream, "400 Bad Request", "text/plain", b"websocket only")?);
+    };
+    let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+    let head = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.flush()?;
+    stream.sock.set_read_timeout(None)?;
+    stream.sock.set_nonblocking(true)?;
+    let mut ws = WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Server, None);
+    if !req.param("t").is_some_and(|t| same_token(t, &shared.token)) {
+        close(&mut ws, CLOSE_BAD_TOKEN, "bad token");
+        return Ok(());
+    }
+    let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = sync_channel(CLIENT_QUEUE);
+    if let Some(config) = shared.config.lock().ok().and_then(|c| c.clone()) {
+        let _ = tx.try_send(Message::text(config));
+    }
+    if let Ok(mut client) = shared.client.lock() {
+        if let Some(old) = client.take() {
+            let _ = old.tx.try_send(Message::Close(Some(CloseFrame { code: CloseCode::from(CLOSE_REPLACED), reason: "replaced".into() })));
+        }
+        *client = Some(Client { id, tx, resync: true });
+    }
+    shared.keyframe_wanted.store(true, Ordering::Relaxed);
+    let result = pump(&mut ws, &rx, shared);
+    if let Ok(mut client) = shared.client.lock()
+        && client.as_ref().is_some_and(|c| c.id == id)
+    {
+        *client = None;
+    }
+    result
+}
+
+/// Moves video to the device and input from it until either side closes.
+fn pump(ws: &mut WebSocket<Tls>, rx: &Receiver<Message>, shared: &Shared) -> anyhow::Result<()> {
+    loop {
+        match rx.recv_timeout(POLL) {
+            Ok(msg) => {
+                let closing = matches!(msg, Message::Close(_));
+                write_blocking(ws, msg)?;
+                while let Ok(more) = rx.try_recv() {
+                    write_blocking(ws, more)?;
+                }
+                if closing {
+                    return Ok(());
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        loop {
+            match ws.read() {
+                Ok(Message::Text(text)) => {
+                    if let Some(event) = parse_input(&text) {
+                        let _ = shared.input.send(event);
+                    } else if text.as_str() == "keyframe" {
+                        shared.keyframe_wanted.store(true, Ordering::Relaxed);
+                    }
+                }
+                Ok(Message::Close(_)) => return Ok(()),
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+/// Writes `msg` on the non-blocking socket, waiting out a full send buffer.
+fn write_blocking(ws: &mut WebSocket<Tls>, msg: Message) -> anyhow::Result<()> {
+    let mut pending = Some(msg);
+    loop {
+        let r = match pending.take() {
+            Some(m) => ws.write(m).and_then(|()| ws.flush()),
+            None => ws.flush(),
+        };
+        match r {
+            Ok(()) => return Ok(()),
+            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(POLL),
+            Err(tungstenite::Error::WriteBufferFull(m)) => {
+                pending = Some(*m);
+                std::thread::sleep(POLL);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Touch from the device: `m x y` (move to a position, each `0..=1`),
+/// `d l|r` and `u l|r` (button down and up), `s dx dy` (scroll in pixels).
+pub fn parse_input(text: &str) -> Option<InputEvent> {
+    let mut parts = text.split(' ');
+    let kind = parts.next()?;
+    let mut num = || parts.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
+    match kind {
+        "m" => {
+            let (x, y) = (num()?, num()?);
+            Some(InputEvent::Move { x: x.clamp(0.0, 1.0), y: y.clamp(0.0, 1.0) })
+        }
+        "d" | "u" => {
+            let button = match text.get(2..)? {
+                "l" => yuxta_core::Button::Left,
+                "r" => yuxta_core::Button::Right,
+                _ => return None,
+            };
+            Some(InputEvent::Button { button, pressed: kind == "d" })
+        }
+        "s" => Some(InputEvent::Scroll { dx: num()?, dy: num()? }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_random_and_compared_whole() {
+        let (a, b) = (new_token().unwrap(), new_token().unwrap());
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
+        assert!(same_token(&a, &a.clone()));
+        assert!(!same_token(&a, &b));
+        assert!(!same_token(&a, &a[..31]));
+    }
+
+    #[test]
+    fn requests_are_parsed() {
+        let r = parse_request("GET /ws?t=abc&x=1 HTTP/1.1\r\nHost: x\r\nSec-WebSocket-Key: k==\r\n\r\n").unwrap();
+        assert_eq!((r.path.as_str(), r.param("t"), r.header("sec-websocket-key")), ("/ws", Some("abc"), Some("k==")));
+        assert!(parse_request("POST / HTTP/1.1\r\n\r\n").is_none());
+    }
+
+    #[test]
+    fn input_messages_are_parsed_and_bounded() {
+        assert_eq!(parse_input("m 0.5 1.7"), Some(InputEvent::Move { x: 0.5, y: 1.0 }));
+        assert_eq!(parse_input("d l"), Some(InputEvent::Button { button: yuxta_core::Button::Left, pressed: true }));
+        assert_eq!(parse_input("u r"), Some(InputEvent::Button { button: yuxta_core::Button::Right, pressed: false }));
+        assert_eq!(parse_input("s 0 -12.5"), Some(InputEvent::Scroll { dx: 0.0, dy: -12.5 }));
+        assert_eq!(parse_input("m NaN 1"), None);
+        assert_eq!(parse_input("d x"), None);
+        assert_eq!(parse_input("rm -rf"), None);
+    }
+}

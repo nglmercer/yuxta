@@ -20,9 +20,9 @@ InputBackend    touch from the browser, mapped to the virtual monitor only
 | `yuxta-hyprland` | `DisplayBackend` for Hyprland through `hyprctl` | Creates, lays out and removes the monitor |
 | `yuxta-capture` | `CaptureBackend` through wlr-screencopy (shared memory) | Done; measured 59.5 fps at 2000x1200 on Hyprland 0.57 |
 | `yuxta-encode` | `EncoderBackend`: `h264_vaapi`, `libx264` fallback | Done |
-| `yuxta-transport` | Web server and stream to the browser | Not started |
+| `yuxta-transport` | HTTPS, the web client and one WebSocket for video and touch | Video done |
 | `yuxta-input` | `InputBackend` | Not started |
-| `yuxta-cli` | The `yuxta` command | `doctor`, `up` (monitor only), `down` |
+| `yuxta-cli` | The `yuxta` command | `doctor`, `up`, `down` |
 
 ## Hyprland config APIs
 
@@ -42,3 +42,14 @@ Hyprland 0.57 can run a Lua config (`hyprland.lua`). There, `hyprctl keyword` is
 | x264 (`ultrafast`, `zerolatency`) | 59.9 | 6.7 / 8.6 ms | 13.9 / 17.9 ms | 103 % |
 
 Most of the VA-API time is the colour conversion to NV12 on the CPU and the upload; moving the conversion to the GPU is a known next step. These numbers stop at the encoder: network and browser decoding come on top and are measured in milestone 8.
+
+## Transport
+
+Browsers only expose WebCodecs and app installs on secure pages, and `http://192.168.x.y` is not one, so the server always uses HTTPS with a self-signed certificate. It is created once per local address and kept in `$XDG_DATA_HOME/yuxta` (key readable only by you), so the device warns once and an installed app does not warn again.
+
+One WebSocket per device carries:
+
+- to the device: a text `config` message (WebCodecs codec string from the stream's SPS, width, height), then binary video messages: a type byte (0), a keyframe byte, the presentation time in microseconds (8 bytes, little-endian) and an Annex B access unit;
+- from the device: `keyframe` requests and touch input (milestone 5).
+
+When the device falls behind, packets are dropped and nothing is sent until the next keyframe, which is requested at once. A device with the right token takes over from the previous one, so a tablet that lost Wi-Fi reconnects without waiting for the old connection to time out.

@@ -7,3 +7,9 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+anyhow = "1.0.105"
+getrandom = "0.4.4"
+rcgen = "0.14.7"
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+tungstenite = "0.30.0"
+yuxta-core.workspace = true

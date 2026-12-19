@@ -1,0 +1,11 @@
+{
+  "name": "Yuxta",
+  "short_name": "Yuxta",
+  "description": "Your tablet, to one side",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "start_url": "/",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

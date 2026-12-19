@@ -13,6 +13,7 @@ rust-version = "1.85"
 yuxta-core = { path = "crates/yuxta-core" }
 yuxta-capture = { path = "crates/yuxta-capture" }
 yuxta-encode = { path = "crates/yuxta-encode" }
+yuxta-transport = { path = "crates/yuxta-transport" }
 yuxta-hyprland = { path = "crates/yuxta-hyprland" }
 
 [profile.release]

@@ -2,15 +2,21 @@
 //! `$XDG_RUNTIME_DIR/yuxta/session`, so `yuxta down` and `yuxta status` find
 //! it from another terminal.
 
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use rustix::process::{Pid, Signal};
-use yuxta_core::{Config, DisplayBackend};
+use yuxta_core::{Config, DisplayBackend, EncoderBackend};
+use yuxta_encode::{H264, Settings};
 use yuxta_hyprland::Hyprland;
+use yuxta_transport::Server;
+
+use crate::pipeline;
 
 /// How long `yuxta down` waits for a running `yuxta up` to clean up.
 const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -87,17 +93,76 @@ pub fn up(config: &Config) -> anyhow::Result<()> {
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
         signal_hook::flag::register(signal, Arc::clone(&stop)).context("installing the signal handler")?;
     }
+    let ip = match crate::doctor::local_address() {
+        Some(ip @ IpAddr::V4(v4)) if v4.is_private() => ip,
+        Some(ip) => bail!("the local address {ip} is not a private network address; yuxta only listens on a home network"),
+        None => bail!("no local network address; connect the PC to your network"),
+    };
+    let token = yuxta_transport::new_token()?;
+    let tls = yuxta_transport::cert::server_config(ip)?;
     let display = Hyprland::connect()?;
-    let spec = config.monitor();
-    let monitor = display.create(&spec)?;
+    let monitor = display.create(&config.monitor())?;
     let _guard = MonitorGuard { display: &display, name: monitor.name.clone() };
     Session { pid: std::process::id() as i32, monitor: monitor.name.clone() }.write()?;
-    println!("Virtual monitor {} ready: {}x{} at {},{}.", monitor.name, monitor.width, monitor.height, monitor.x, monitor.y);
+    let (server, input) = Server::start(SocketAddr::new(ip, config.port), token.clone(), tls, (monitor.width, monitor.height))?;
+    let settings = Settings {
+        width: monitor.width,
+        height: monitor.height,
+        fps: config.refresh_hz,
+        bitrate_kbps: config.bitrate_kbps,
+        device: yuxta_encode::DEFAULT_DEVICE.into(),
+    };
+    let mut encoder = H264::open_best(&settings)?;
+    let capture = pipeline::start(&monitor.name)?;
+    let url = format!("https://{}/?t={token}", server.addr);
+    println!("Virtual monitor {} ready: {}x{} at {},{} ({:?} encoding).", monitor.name, monitor.width, monitor.height, monitor.x, monitor.y, encoder.kind());
+    println!("\nOpen this on your tablet, or scan the code:\n\n  {url}\n");
+    print_qr(&url);
+    println!("The first time, the browser warns about the certificate: it is yuxta's own, made on this PC. Accept it to continue.");
     println!("Press Ctrl+C or run `yuxta down` to stop.");
+    let mut last: Option<pipeline::OwnedFrame> = None;
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(TICK);
+        while input.try_recv().is_ok() {}
+        let frame = match capture.frames.recv_timeout(TICK) {
+            Ok(frame) => Some(frame?),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => bail!("the capture thread stopped"),
+        };
+        let wants_key = server.has_client() && server.take_keyframe_request();
+        if wants_key {
+            encoder.request_keyframe();
+        }
+        match frame {
+            Some(frame) => {
+                if server.has_client()
+                    && let Some(packet) = encoder.encode(frame.view())?
+                {
+                    server.send_video(&packet);
+                }
+                if let Some(old) = last.replace(frame) {
+                    let _ = capture.recycle.send(old.data);
+                }
+            }
+            // A still monitor sends nothing new: answer a keyframe request with the last frame.
+            None if wants_key => {
+                if let Some(frame) = last.as_mut() {
+                    frame.presented_us = pipeline::now_us();
+                    if let Some(packet) = encoder.encode(frame.view())? {
+                        server.send_video(&packet);
+                    }
+                }
+            }
+            None => {}
+        }
     }
     Ok(())
+}
+
+fn print_qr(text: &str) {
+    match qrcode::QrCode::new(text) {
+        Ok(code) => println!("{}", code.render::<qrcode::render::unicode::Dense1x2>().quiet_zone(true).build()),
+        Err(e) => eprintln!("yuxta: cannot draw the QR code ({e}); type the address instead"),
+    }
 }
 
 /// Stops a running `yuxta up`, then makes sure no virtual monitor is left.
