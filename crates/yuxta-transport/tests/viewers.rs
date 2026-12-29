@@ -148,3 +148,63 @@ fn shutdown_releases_active_input_and_closes_channels() {
     session.server.shutdown();
     assert_eq!(session.devices.recv_timeout(WAIT), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
 }
+
+#[test]
+fn extend_two_keeps_both_default_viewers_live_on_separate_outputs() {
+    let session = Session::new(1);
+    let server = &session.server;
+    server.set_dual(true);
+    let mut first = session.connect(Some("First"));
+    assert_eq!(session.next(), DeviceEvent::Connected { id: 1, name: "First".into() });
+    let mut second = session.connect(Some("Second"));
+    assert_eq!(session.next(), DeviceEvent::Connected { id: 2, name: "Second".into() });
+    assert_eq!(server.route_of(1), Some(1));
+    assert_eq!(server.route_of(2), Some(2));
+    assert!(server.output(1).has_client() && server.output(2).has_client());
+    closed(&mut session.connect(Some("Third")), CLOSE_FULL);
+
+    server.output(2).set_size(640, 480);
+    let first_packet = Packet { data: vec![0, 0, 1, 0x67, 0x4d, 0x40, 0x33], keyframe: true, refine: false, presented_us: 11 };
+    let second_packet = Packet { data: first_packet.data.clone(), keyframe: true, refine: false, presented_us: 22 };
+    for _ in 0..3 {
+        server.output(1).send_video(&first_packet);
+        server.output(2).send_video(&second_packet);
+    }
+    for (socket, width, time) in [(&mut first, 800, 11), (&mut second, 640, 22)] {
+        let config = read(socket).into_data();
+        assert!(matches!(Frame::decode(&config), Some(Frame::Control(t)) if t.contains(&format!(r#""width":{width}"#))));
+        let frame = read(socket).into_data();
+        assert!(matches!(Frame::decode(&frame), Some(Frame::Video { presented_us, .. }) if presented_us == time));
+    }
+    send(&mut first, "m 0.1 0.2");
+    send(&mut second, "m 0.8 0.9");
+    let inputs = [session.input.recv_timeout(WAIT).unwrap(), session.input.recv_timeout(WAIT).unwrap()];
+    assert!(inputs.contains(&(1, Some(InputEvent::Move { x: 0.1, y: 0.2 }))));
+    assert!(inputs.contains(&(2, Some(InputEvent::Move { x: 0.8, y: 0.9 }))));
+
+    server.route(1, 2).unwrap();
+    server.route(2, 1).unwrap();
+    assert_eq!((server.route_of(1), server.route_of(2)), (Some(2), Some(1)));
+    first.close(None).unwrap();
+    assert_eq!(session.next(), DeviceEvent::Disconnected { id: 1, name: "First".into() });
+    let mut reconnect = session.connect(Some("First again"));
+    assert_eq!(session.next(), DeviceEvent::Connected { id: 4, name: "First again".into() });
+    assert_eq!(server.route_of(4), Some(2));
+    reconnect.close(None).unwrap();
+    second.close(None).unwrap();
+}
+
+#[test]
+fn enabling_second_output_assigns_existing_unpinned_viewers_without_moving_manual_routes() {
+    let session = Session::new(2);
+    let _first = session.connect(Some("First"));
+    session.next();
+    let _second = session.connect(Some("Second"));
+    session.next();
+    session.server.set_dual(true);
+    assert_eq!((session.server.route_of(1), session.server.route_of(2)), (Some(1), Some(2)));
+    session.server.route(2, 1).unwrap();
+    session.server.set_dual(false);
+    session.server.set_dual(true);
+    assert_eq!((session.server.route_of(1), session.server.route_of(2)), (Some(1), Some(1)));
+}

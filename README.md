@@ -72,12 +72,12 @@ discovery = false
 
 ### Control center
 
-Run `yuxta gui` to start a session or manage one already running. To try two devices, set `max_devices = 2` in the configuration or run `yuxta up --max-devices 2` first. Open the control page in a browser with WebCodecs H.264 support.
+Run `yuxta gui` to start a session or manage one already running. Extend 2 accepts two devices even with the default `max_devices = 1`; outside Extend 2, that default keeps reconnect takeover. Set `max_devices` higher to allow more devices. Open the control page in a browser with WebCodecs H.264 support.
 
 - **Mirror** duplicates an active connector. **Extend 1** creates one virtual monitor. **Extend 2** adds a second with the same size and refresh rate. Hyprland and Sway 1.8+ support live changes. On Sway 1.7 Extend 2 is unavailable and a single headless monitor can remain until Sway restarts.
 - On KDE Plasma, GNOME and X11, stop the session and choose **Mirror** or **Default mode** before starting again. These backends support a single source. A restart changes the pairing link.
 - The read-only **Live preview** works without a paired device and uses no device slot. With profiles, choose a mode to use global settings immediately or let the first device select the initial profile. In Extend 2 the preview selector changes only what you see locally.
-- Under **Devices & input test**, select a monitor for each device. Viewers keep their connections. Returning to one output moves everyone to monitor 1. Bringing back the second restores assignments for connected devices. The last input and its receipt time confirm delivery to the server. Text content stays hidden. Check the desktop itself to verify the application received the input.
+- Under **Devices & input test**, select a monitor for each device. In Extend 2 the first two devices default to separate monitors; manual assignments and output profiles take precedence. Viewers keep their connections. Returning to one output moves everyone to monitor 1. Bringing back the second restores assignments for connected devices. The last input and its receipt time confirm delivery to the server. Text content stays hidden. Check the desktop itself to verify the application received the input.
 
 ### Share and control a session
 

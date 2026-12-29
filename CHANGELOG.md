@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- Extend 2 keeps two paired devices connected by default and assigns them to separate monitors, while preserving manual routes and output profiles.
 - The GUI recognizes an exited child while waiting for shutdown.
 
 ## 0.3.1 - 2026-12-19

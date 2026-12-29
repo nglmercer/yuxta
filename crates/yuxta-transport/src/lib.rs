@@ -67,6 +67,7 @@ struct Client {
     name: String,
     preview: bool,
     preferred: u8,
+    pinned: bool,
     output: u8,
     last_input: Option<(u64, String)>,
     v1: bool,
@@ -84,6 +85,7 @@ impl Client {
             tx,
             preview: preview.is_some(),
             preferred: preview.unwrap_or(1),
+            pinned: preview.is_some(),
             output: 1,
             resync: true,
             config: None,
@@ -189,9 +191,11 @@ impl Shared {
             let profile = profiles.profile(&client.name);
             if profile.mode == yuxta_core::automation::Mode::Extend && profile.output.as_deref() == Some("2") {
                 client.preferred = 2;
+                client.pinned = true;
             }
-            if clients.values().filter(|c| !c.preview).count() >= self.max_devices {
-                if self.max_devices != 1 {
+            let device_count = clients.values().filter(|c| !c.preview).count();
+            if device_count >= self.max_devices.max(if *dual { 2 } else { 1 }) {
+                if self.max_devices != 1 || *dual || device_count != 1 {
                     return false;
                 }
                 if let Some(old_id) = clients.iter().find_map(|(&id, c)| (!c.preview).then_some(id))
@@ -202,6 +206,9 @@ impl Shared {
                     *latency_changed = true;
                     replaced = Some((channels.input.clone(), old_id));
                 }
+            }
+            if *dual && !client.pinned && !clients.values().any(|c| !c.preview && c.output == 2) && device_count > 0 {
+                client.preferred = 2;
             }
             let _ = channels.devices.send(DeviceEvent::Connected { id, name: client.name.clone() });
         }
@@ -299,6 +306,7 @@ impl Server {
         anyhow::ensure!(n == 1 || (*dual && n == 2), "output {n} is unavailable");
         let client = clients.get_mut(&id).filter(|c| !c.preview).context("device disconnected")?;
         client.preferred = n;
+        client.pinned = true;
         client.select(*dual, sources);
         *latency_changed = true;
         Ok(())
@@ -311,6 +319,14 @@ impl Server {
         viewers.dual = dual;
         viewers.latency_changed = true;
         let Viewers { clients, sources, .. } = &mut *viewers;
+        if dual
+            && clients.values().filter(|c| !c.preview).count() >= 2
+            && !clients.values().any(|c| !c.preview && c.preferred == 2)
+            && let Some((_, client)) = clients.iter_mut().filter(|(_, c)| !c.preview).nth(1)
+            && !client.pinned
+        {
+            client.preferred = 2;
+        }
         for client in clients.values_mut() {
             client.select(dual, sources);
         }
