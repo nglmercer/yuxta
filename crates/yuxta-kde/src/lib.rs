@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, bail};
 use wayland_client::protocol::{wl_output, wl_registry};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle, WEnum};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle, WEnum, backend::ObjectId};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1 as output_manager, zxdg_output_v1 as xdg_output};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input as fake_input;
 use wayland_protocols_plasma::screencast::v1::client::{zkde_screencast_stream_unstable_v1 as stream_v1, zkde_screencast_unstable_v1 as screencast_v1};
@@ -67,6 +67,7 @@ struct State {
     fake_input: Option<fake_input::OrgKdeKwinFakeInput>,
     /// What the last stream reported: its PipeWire node, or why it failed.
     stream: Option<Result<u32, String>>,
+    pending_stream: Option<ObjectId>,
 }
 
 impl State {
@@ -188,12 +189,16 @@ impl DisplayBackend for Kde {
         let cast = session.state.screencast.as_ref().ok_or_else(|| not_offered("zkde_screencast_unstable_v1"))?;
         session.state.stream = None;
         let stream = cast.stream_output(proxy, POINTER_EMBEDDED, &session.queue.handle(), ());
+        session.state.pending_stream = Some(stream.id());
         match session.wait_for("mirror the monitor", |s| s.stream.clone()) {
             Ok(Ok(node)) => {
                 streams.push((monitor.name.clone(), stream, node));
                 Ok(monitor)
             }
-            Ok(Err(e)) => bail!("KWin could not mirror {}: {e}", monitor.name),
+            Ok(Err(e)) => {
+                stream.close();
+                bail!("KWin could not mirror {}: {e}", monitor.name)
+            }
             Err(e) => {
                 stream.close();
                 Err(e)
@@ -220,10 +225,14 @@ impl DisplayBackend for Kde {
         session.state.stream = None;
         let (width, height) = (spec.width as i32, spec.height as i32);
         let stream = screencast.stream_virtual_output(spec.name.clone(), width, height, 1.0, POINTER_EMBEDDED, &session.queue.handle(), ());
+        session.state.pending_stream = Some(stream.id());
         let node = session.wait_for("create the virtual monitor", |s| s.stream.clone());
         let node = match node {
             Ok(Ok(node)) => node,
-            Ok(Err(e)) => bail!("KWin could not create the virtual monitor: {e}"),
+            Ok(Err(e)) => {
+                stream.close();
+                bail!("KWin could not create the virtual monitor: {e}")
+            }
             Err(e) => {
                 stream.close();
                 return Err(e);
@@ -429,7 +438,10 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
 }
 
 impl Dispatch<stream_v1::ZkdeScreencastStreamUnstableV1, ()> for State {
-    fn event(state: &mut Self, _: &stream_v1::ZkdeScreencastStreamUnstableV1, event: stream_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(state: &mut Self, stream: &stream_v1::ZkdeScreencastStreamUnstableV1, event: stream_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if state.pending_stream.as_ref() != Some(&stream.id()) {
+            return;
+        }
         match event {
             stream_v1::Event::Created { node } => state.stream = Some(Ok(node)),
             stream_v1::Event::Failed { error } => state.stream = Some(Err(error)),

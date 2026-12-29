@@ -229,7 +229,10 @@ impl Layout<'_> {
         if !replace && dual == (self.outputs.len() == 2) {
             return Ok(());
         }
-        crate::desktop::detect().context("unknown desktop")?.check_switch(target)?;
+        let desktop = crate::desktop::detect().context("unknown desktop")?;
+        if !(desktop == crate::desktop::Desktop::Kde && !replace && !dual && self.outputs.len() == 2) {
+            desktop.check_switch(target)?;
+        }
 
         // Prepare both streams before committing mirror -> extend 2. Failed
         // preparation drops only the new leases, keeping the old stream live.

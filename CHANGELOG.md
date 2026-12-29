@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- KDE Plasma Wayland supports two simultaneous virtual outputs in Extend 2, with separate PipeWire streams and per-output input.
+
 - Mirror active outputs and control the desktop through local IPC.
 - Share one stream across viewers with keyboard, mouse, pen and touch input.
 - Change stream quality live from the device or desktop GUI.

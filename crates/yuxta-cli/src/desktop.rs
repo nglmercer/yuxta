@@ -28,11 +28,11 @@ impl Desktop {
             }
             return Ok(());
         }
-        if self == Self::Hyprland {
+        if self == Self::Hyprland || (self == Self::Kde && target == "extend2") {
             return Ok(());
         }
         if target == "extend2" {
-            bail!("{} supports one Yuxta output only. Extend 2 requires Hyprland or Sway 1.8+.", self.name());
+            bail!("{} supports one Yuxta output only. Extend 2 requires Hyprland, KDE Plasma or Sway 1.8+.", self.name());
         }
         let start = if target == "mirror" { "Mirror" } else { "Default mode" };
         let reason = if self == Self::X11 { "Capture uses a fixed screen rectangle" } else { "Capture and input share a single desktop session" };
@@ -92,10 +92,12 @@ mod tests {
 
     #[test]
     fn distinguish_restart_from_unavailable_dual_mode() {
-        for desktop in [Desktop::Kde, Desktop::Gnome, Desktop::X11] {
+        for desktop in [Desktop::Gnome, Desktop::X11] {
             assert!(desktop.check_switch("mirror").unwrap_err().to_string().contains("Stop this session"));
             assert!(desktop.check_switch("extend2").unwrap_err().to_string().contains("one Yuxta output"));
         }
         assert!(Desktop::Hyprland.check_switch("extend2").is_ok());
+        assert!(Desktop::Kde.check_switch("extend2").is_ok());
+        assert!(Desktop::Kde.check_switch("extend").unwrap_err().to_string().contains("Stop this session"));
     }
 }

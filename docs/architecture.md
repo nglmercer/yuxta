@@ -78,10 +78,13 @@ removal is reported to the GUI. Sway 1.7 blocks Extend 2 and may require restart
 clear a headless output. A second extension uses the configured name
 plus `-2` on Hyprland and a compositor-assigned name on Sway. Explicit
 coordinates apply to monitor 1, with monitor 2 placed automatically to
-the right. KDE and GNOME currently tie capture and input to a single
-desktop session. X11 captures a fixed rectangle and needs an unused connector for extension.
-These backends require a session restart to switch source and do not
-support two extensions.
+the right. KDE also supports a second virtual output; each KWin screencast
+stream has its own PipeWire node and input backend, and stream callbacks
+are matched to the pending stream. KDE can add or remove output 2 live,
+but changing between Mirror and Extend requires a session restart.
+GNOME ties capture and input to a single desktop session; X11 captures a fixed
+rectangle and needs an unused connector for extension. GNOME and X11
+require a session restart to switch source and do not support two extensions.
 
 The transport selects a source per viewer. Changes invalidate that
 viewer's config and request a keyframe even at the same dimensions.
